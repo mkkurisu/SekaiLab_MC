@@ -1,0 +1,21 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "SekaiLab-MC",
+  "outputfilename": "SekaiLab-MC",
+  "frontend:dir": "frontend",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "Kurisu",
+    "email": "kurisu@futuregadgetlab.dev"
+  },
+  "info": {
+    "companyName": "FutureGadgetLab (FGL Inc.)",
+    "productName": "SekaiLab MC",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright (c) 2026 Kurisu — FutureGadgetLab (FGL Inc.) (MIT License)",
+    "comments": "Cross-platform Minecraft Java & Bedrock local server manager by Kurisu (FutureGadgetLab / FGL Inc.)."
+  }
+}

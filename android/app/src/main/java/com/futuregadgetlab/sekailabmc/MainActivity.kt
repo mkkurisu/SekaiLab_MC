@@ -1,0 +1,358 @@
+package com.futuregadgetlab.sekailabmc
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+        fileUploadCallback?.onReceiveValue(uris)
+        fileUploadCallback = null
+    }
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    private val jrePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            JreManager.importJreFromUri(this, uri) { msg, done, installed, pct ->
+                notifyJreStatus(msg, done, installed, pct, false)
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        webView = WebView(this).apply {
+            setBackgroundColor(0xFF070B14.toInt())
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.allowFileAccess = true
+            addJavascriptInterface(AndroidJsBridge(), "SekaiAndroid")
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return false
+                    if (uri.host == "127.0.0.1" || uri.host == "localhost") {
+                        return false
+                    }
+                    openInAppBrowser(uri)
+                    return true
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    fileUploadCallback?.onReceiveValue(null)
+                    fileUploadCallback = filePathCallback
+                    return try {
+                        val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "*/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        fileChooserLauncher.launch(intent)
+                        true
+                    } catch (_: Exception) {
+                        fileUploadCallback = null
+                        false
+                    }
+                }
+            }
+        }
+        setContentView(webView)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    finish()
+                }
+            }
+        })
+
+        showLoadingSplash()
+        webView.post {
+            requestNotificationPermissionIfNeeded()
+            startLocalCoreService()
+        }
+        waitForCoreAndLoad()
+    }
+
+    private fun notifyJreStatus(msg: String, done: Boolean, installed: Boolean, percent: Int = -1, silent: Boolean = false) {
+        runOnUiThread {
+            if (done && !silent) {
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
+            val detail = JSONObject().apply {
+                put("message", msg)
+                put("done", done)
+                put("installed", installed)
+                put("installing", !done)
+                put("percent", percent)
+                put("silent", silent)
+            }.toString()
+            val js = buildString {
+                append("window.dispatchEvent(new CustomEvent('sekai-jre-status', { detail: ")
+                append(detail)
+                append(" }));")
+                if (installed) {
+                    append("window.dispatchEvent(new CustomEvent('sekai-jre-updated'));")
+                }
+            }
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            applicationInfo.targetSdkVersion >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                val prefs = getSharedPreferences("sekailab_prefs", Context.MODE_PRIVATE)
+                if (!prefs.getBoolean("asked_post_notifications", false)) {
+                    prefs.edit().putBoolean("asked_post_notifications", true).apply()
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    }
+
+    private fun startLocalCoreService() {
+        val intent = Intent(this, ServerForegroundService::class.java).apply {
+            action = ServerForegroundService.ACTION_START
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
+    private fun showLoadingSplash() {
+        val statusText = if (JreManager.isEnglish()) {
+            "Starting local server core..."
+        } else {
+            "Yerel sunucu çekirdeği başlatılıyor..."
+        }
+        val html = """
+            <html>
+              <body style="margin:0;background:#070b14;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;text-align:center;padding:24px;">
+                <h2 style="color:#34d399;margin-bottom:8px;">SekaiLab MC</h2>
+                <p style="font-size:14px;color:#94a3b8;">$statusText</p>
+              </body>
+            </html>
+        """.trimIndent()
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+    }
+
+    private fun waitForCoreAndLoad() {
+        Thread {
+            var ready = false
+            for (i in 1..50) {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL("http://127.0.0.1:25580/api/health").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 500
+                        readTimeout = 500
+                    }
+                    if (conn.responseCode == 200) {
+                        ready = true
+                        break
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try {
+                        conn?.disconnect()
+                    } catch (_: Exception) {
+                    }
+                }
+                Thread.sleep(250)
+            }
+            runOnUiThread {
+                if (ready) {
+                    webView.loadUrl("http://127.0.0.1:25580")
+                } else {
+                    val en = JreManager.isEnglish()
+                    val title = if (en) "Failed to Start Local Core" else "Yerel Çekirdek Başlatılamadı"
+                    val desc = if (en) {
+                        "libsekailab_core.so was not found or took too long to respond. You can try again."
+                    } else {
+                        "libsekailab_core.so bulunamadı veya geç yanıt verdi. Tekrar deneyebilirsiniz."
+                    }
+                    val retryLabel = if (en) "Retry" else "Tekrar Dene"
+                    webView.loadDataWithBaseURL(
+                        null,
+                        """
+                        <html><body style="background:#070b14;color:#f8fafc;font-family:sans-serif;padding:24px;text-align:center;">
+                          <h2 style="color:#fb7185;">$title</h2>
+                          <p style="color:#94a3b8;font-size:14px;">$desc</p>
+                          <button onclick="location.href='http://127.0.0.1:25580'" style="margin-top:16px;padding:10px 20px;border:none;border-radius:12px;background:#10b981;color:#020617;font-weight:bold;font-size:14px;">$retryLabel</button>
+                        </body></html>
+                        """.trimIndent(),
+                        "text/html",
+                        "utf-8",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    inner class AndroidJsBridge {
+        @JavascriptInterface
+        fun getPlatform(): String = "android"
+
+        @JavascriptInterface
+        fun setAppLanguage(lang: String) {
+            JreManager.setLanguage(lang)
+        }
+
+        @JavascriptInterface
+        fun isJreInstalled(): Boolean = JreManager.isInstalled(this@MainActivity)
+
+        @JavascriptInterface
+        fun isJreInstalling(): Boolean = JreManager.isInstalling()
+
+        @JavascriptInterface
+        fun getJreStatusJson(): String = JreManager.getStatusJson(this@MainActivity)
+
+        @JavascriptInterface
+        fun ensureLatestJre(force: Boolean) {
+            JreManager.ensureLatestArm64Jre(this@MainActivity, force = force, silentIfInstalled = !force) { msg, done, installed, pct, silent ->
+                notifyJreStatus(msg, done, installed, pct, silent)
+            }
+        }
+
+        @JavascriptInterface
+        fun installArm64Jre() {
+            ensureLatestJre(true)
+        }
+
+        @JavascriptInterface
+        fun importArm64JreFile() {
+            runOnUiThread {
+                jrePickerLauncher.launch(arrayOf("*/*"))
+            }
+        }
+
+        @JavascriptInterface
+        fun copyToClipboard(text: String): Boolean {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("SekaiLab MC", text))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun readFromClipboard(): String {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip
+                if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0).coerceToText(this@MainActivity)?.toString() ?: ""
+                } else {
+                    ""
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun stopLocalService() {
+            val stopIntent = Intent(this@MainActivity, ServerForegroundService::class.java).apply {
+                action = ServerForegroundService.ACTION_STOP
+            }
+            startService(stopIntent)
+        }
+
+        @JavascriptInterface
+        fun requestBatteryUnrestricted() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+                return false
+            }
+            runOnUiThread {
+                openInAppBrowser(Uri.parse(trimmed))
+            }
+            return true
+        }
+    }
+
+    private fun openInAppBrowser(uri: Uri) {
+        try {
+            val colors = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(0xFF080D18.toInt())
+                .build()
+            val customTabs = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colors)
+                .setShowTitle(true)
+                .setUrlBarHidingEnabled(true)
+                .build()
+            customTabs.launchUrl(this, uri)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri))
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
