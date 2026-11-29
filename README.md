@@ -94,6 +94,31 @@ go build -ldflags="-s -w" -o build/bin/sekailab-daemon.exe ./cmd/sekailab-daemon
 ```
 *(Linux için `wails build -tags webkit2_41` kullanın; ek paketler: `libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config`.)*
 
+### Nix / NixOS (Flakes)
+Nix Flakes etkin bir sistemde doğrudan çalıştırabilir veya sisteminize ekleyebilirsiniz:
+
+```bash
+# Masaüstü uygulamasını doğrudan çalıştır
+nix run github:mkkurisu/SekaiLab_MC
+
+# Headless daemon'u doğrudan çalıştır
+nix run github:mkkurisu/SekaiLab_MC#sekailab-daemon
+
+# Geliştirme ortamına gir (Go, Node.js, Wails, GTK3, WebKitGTK 4.1)
+nix develop
+```
+
+NixOS veya Home Manager flake yapılandırmanıza kalıcı olarak eklemek için:
+```nix
+# flake.nix inputs içine:
+sekailab-mc.url = "github:mkkurisu/SekaiLab_MC";
+
+# environment.systemPackages veya home.packages içine:
+inputs.sekailab-mc.packages.${pkgs.stdenv.hostPlatform.system}.default
+```
+
+> **NixOS Çalışma Zamanı Notu:** Paket, varsayılan yedek olarak `jdk25_headless` içerdiği için Java sunucuları ek ayar olmadan çalışır. Çalışma zamanında dinamik Linux ikilisi olarak indirilen **Bedrock (BDS)**, **playit.gg** veya **PortWarp** bileşenlerini kullanacaksanız NixOS yapılandırmanızda `programs.nix-ld.enable = true;` etkinleştirmeniz önerilir.
+
 ### Android ARM64 Core + APK Derleme
 ```bash
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w" \
