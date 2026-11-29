@@ -24,6 +24,19 @@ export interface CrossPlayConfig {
   viaVersion: boolean;
 }
 
+export interface SpawnCoords {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface AutoBackupConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  maxKeep: number;
+  announceInGame: boolean;
+}
+
 export interface ServerInstance {
   id: string;
   name: string;
@@ -36,6 +49,7 @@ export interface ServerInstance {
   jvmPreset: JVMPreset;
   javaPath?: string;
   autoRestart: boolean;
+  autoBackup?: AutoBackupConfig;
   offlineMode: boolean;
   allowCustomSkins?: boolean;
   eulaAccepted: boolean;
@@ -44,6 +58,9 @@ export interface ServerInstance {
   status: ServerStatus;
   activeWorld: string;
   worldSeed?: string;
+  spawnCoords?: SpawnCoords;
+  spawnBiome?: string;
+  spawnPinned?: boolean;
   lastError?: string;
 }
 
@@ -375,4 +392,25 @@ export interface CustomSkinUploadResult {
   appliedLive?: boolean;
   queuedForJoin?: boolean;
   hasPlugin?: boolean;
+}
+
+export interface OnlineSkinItem {
+  id: string;
+  name: string;
+  author?: string;
+  source: 'player' | 'crafty' | string;
+  variant: 'classic' | 'slim' | string;
+  textureHash: string;
+  textureUrl: string;
+  previewUrl: string;
+  fallbackPreviewUrl: string;
+  playersCount?: number;
+  viewsCount?: number;
+}
+
+export interface OnlineSkinSearchResponse {
+  query: string;
+  page: number;
+  hasMore: boolean;
+  skins: OnlineSkinItem[];
 }

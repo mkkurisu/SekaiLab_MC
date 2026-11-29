@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Check, Cpu, Gamepad2, Globe2, Loader2, Layers, Sparkles, Sprout, X } from 'lucide-react';
+import { Check, Cpu, Gamepad2, Globe2, Loader2, Layers, MapPin, Sparkles, Sprout, X } from 'lucide-react';
 import { apiFetch, getRemoteConnection } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
 import { SEED_PRESETS } from '../lib/seeds';
@@ -30,6 +30,7 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
 
   const [name, setName] = useState('SekaiLab SMP');
   const [worldSeed, setWorldSeed] = useState('');
+  const [autoPinSpawn, setAutoPinSpawn] = useState(true);
   const [memoryMB, setMemoryMB] = useState(2048);
   const [jvmPreset, setJvmPreset] = useState<JVMPreset>('aikar');
   const [javaPort, setJavaPort] = useState(25565);
@@ -48,6 +49,7 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
     if (!open) return;
     setStep(1);
     setWorldSeed('');
+    setAutoPinSpawn(true);
     setError('');
     if (engines.length > 0) return;
     apiFetch<EngineDescriptor[]>('/api/catalog/engines')
@@ -113,6 +115,8 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
         body: JSON.stringify({
           name: name.trim(),
           worldSeed: worldSeed.trim(),
+          spawnBiome: autoPinSpawn && matchedPreset?.spawnBiome ? matchedPreset.spawnBiome : undefined,
+          spawnCoords: autoPinSpawn && matchedPreset?.spawnCoords ? matchedPreset.spawnCoords : undefined,
           engine: selectedEngine,
           mcVersion: selectedVersion || 'latest',
           crossPlay: {
@@ -161,6 +165,7 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
 
   const selectedEngineDesc = filteredEngines.find((e) => e.id === selectedEngine);
   const trimmedSeed = worldSeed.trim();
+  const matchedPreset = SEED_PRESETS.find((p) => p.seed !== '' && p.seed === trimmedSeed);
 
   return (
     <AnimatePresence>
@@ -374,7 +379,15 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
                           >
                             <div className="flex w-full items-center justify-between gap-1">
                               <span className="text-base leading-none">{preset.emoji}</span>
-                              {active && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />}
+                              <div className="flex items-center gap-1">
+                                {preset.spawnBiome && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-300">
+                                    <MapPin className="h-2.5 w-2.5" />
+                                    {t.seedAutoPinBadge}
+                                  </span>
+                                )}
+                                {active && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />}
+                              </div>
                             </div>
                             <div className="mt-1.5 line-clamp-1 text-xs font-semibold text-white">
                               {lang === 'tr' ? preset.nameTr : preset.nameEn}
@@ -391,6 +404,22 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
                         );
                       })}
                     </div>
+                    {matchedPreset?.spawnBiome && (
+                      <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/10 p-2.5">
+                        <label className="flex items-start gap-2.5 text-xs text-slate-100">
+                          <input
+                            type="checkbox"
+                            checked={autoPinSpawn}
+                            onChange={(e) => setAutoPinSpawn(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 accent-cyan-400"
+                          />
+                          <div>
+                            <div className="font-semibold text-cyan-200">{t.seedAutoPinToggle}</div>
+                            <p className="mt-0.5 text-[11px] text-slate-300/85">{t.seedAutoPinHint}</p>
+                          </div>
+                        </label>
+                      </div>
+                    )}
                   </div>
 
                   {selectedEngine !== 'bds' && (

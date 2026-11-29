@@ -15,7 +15,10 @@ import (
 	"github.com/FutureGadgetLab/sekailab-mc/internal/models"
 )
 
-var backupTimestampSuffixRe = regexp.MustCompile(`_[0-9]{8}_[0-9]{6}$`)
+var (
+	backupTimestampSuffixRe = regexp.MustCompile(`(?:_auto)?_[0-9]{8}_[0-9]{6}$`)
+	autoBackupFileRe        = regexp.MustCompile(`_auto_[0-9]{8}_[0-9]{6}\.zip$`)
+)
 
 func extractBackupWorldName(filename string) string {
 	base := strings.TrimSuffix(filepath.Base(filename), ".zip")
@@ -229,6 +232,23 @@ func ListBackups(inst models.ServerInstance) ([]models.BackupInfo, error) {
 }
 
 func CreateBackup(inst models.ServerInstance, worldName string) (models.BackupInfo, error) {
+	return createBackupWithTag(inst, worldName, "")
+}
+
+// CreateAutoBackup creates a timestamped _auto_ world backup and prunes older auto-backups beyond maxKeep (if maxKeep > 0).
+func CreateAutoBackup(inst models.ServerInstance, maxKeep int) (models.BackupInfo, int, error) {
+	info, err := createBackupWithTag(inst, "", "_auto")
+	if err != nil {
+		return models.BackupInfo{}, 0, err
+	}
+	pruned := 0
+	if maxKeep > 0 {
+		pruned = pruneAutoBackups(filepath.Join(inst.Path, "backups"), maxKeep)
+	}
+	return info, pruned, nil
+}
+
+func createBackupWithTag(inst models.ServerInstance, worldName, tag string) (models.BackupInfo, error) {
 	if worldName == "" {
 		props, _ := engine.ReadProperties(inst.Path)
 		worldName = props["level-name"]
@@ -241,7 +261,7 @@ func CreateBackup(inst models.ServerInstance, worldName string) (models.BackupIn
 	if err := os.MkdirAll(bDir, 0o755); err != nil {
 		return models.BackupInfo{}, err
 	}
-	filename := fmt.Sprintf("%s_%s.zip", worldName, time.Now().Format("20060102_150405"))
+	filename := fmt.Sprintf("%s%s_%s.zip", worldName, tag, time.Now().Format("20060102_150405"))
 	dest := filepath.Join(bDir, filename)
 	if err := ExportWorldZip(inst, worldName, dest); err != nil {
 		return models.BackupInfo{}, err
@@ -257,6 +277,47 @@ func CreateBackup(inst models.ServerInstance, worldName string) (models.BackupIn
 		SizeBytes: size,
 		CreatedAt: time.Now(),
 	}, nil
+}
+
+func pruneAutoBackups(bDir string, maxKeep int) int {
+	if maxKeep <= 0 {
+		return 0
+	}
+	entries, err := os.ReadDir(bDir)
+	if err != nil {
+		return 0
+	}
+	type autoEntry struct {
+		name    string
+		modTime time.Time
+	}
+	var autos []autoEntry
+	for _, e := range entries {
+		if e.IsDir() || !autoBackupFileRe.MatchString(strings.ToLower(e.Name())) {
+			continue
+		}
+		var mod time.Time
+		if info, statErr := e.Info(); statErr == nil {
+			mod = info.ModTime()
+		}
+		autos = append(autos, autoEntry{name: e.Name(), modTime: mod})
+	}
+	if len(autos) <= maxKeep {
+		return 0
+	}
+	sort.Slice(autos, func(i, j int) bool {
+		if !autos[i].modTime.Equal(autos[j].modTime) {
+			return autos[i].modTime.After(autos[j].modTime)
+		}
+		return autos[i].name > autos[j].name
+	})
+	deleted := 0
+	for _, stale := range autos[maxKeep:] {
+		if err := os.Remove(filepath.Join(bDir, stale.name)); err == nil {
+			deleted++
+		}
+	}
+	return deleted
 }
 
 func RestoreBackup(inst models.ServerInstance, backupFilename string) error {
@@ -348,6 +409,10 @@ func ZipDirectory(srcDir, destZip string) error {
 	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return err
+		}
+		base := filepath.Base(path)
+		if strings.EqualFold(base, "session.lock") || base == "LOCK" {
+			return nil
 		}
 		rel, err := filepath.Rel(srcDir, path)
 		if err != nil {

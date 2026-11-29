@@ -40,27 +40,44 @@ type CrossPlayConfig struct {
 	ViaVersion  bool `json:"viaVersion"`
 }
 
+type SpawnCoords struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	Z int `json:"z"`
+}
+
+type AutoBackupConfig struct {
+	Enabled         bool `json:"enabled"`
+	IntervalMinutes int  `json:"intervalMinutes"`
+	MaxKeep         int  `json:"maxKeep"`
+	AnnounceInGame  bool `json:"announceInGame"`
+}
+
 type ServerInstance struct {
-	ID               string          `json:"id"`
-	Name             string          `json:"name"`
-	Engine           EngineType      `json:"engine"`
-	MCVersion        string          `json:"mcVersion"`
-	CrossPlay        CrossPlayConfig `json:"crossPlay"`
-	JavaPort         int             `json:"javaPort"`
-	BedrockPort      int             `json:"bedrockPort"`
-	MemoryMB         int             `json:"memoryMB"`
-	JVMPreset        JVMPreset       `json:"jvmPreset"`
-	JavaPath         string          `json:"javaPath,omitempty"`
-	AutoRestart      bool            `json:"autoRestart"`
-	OfflineMode      bool            `json:"offlineMode"`
-	AllowCustomSkins *bool           `json:"allowCustomSkins"`
-	EULAAccepted     bool            `json:"eulaAccepted"`
-	CreatedAt        time.Time       `json:"createdAt"`
-	Path             string          `json:"path"`
-	Status           ServerStatus    `json:"status"`
-	ActiveWorld      string          `json:"activeWorld"`
-	WorldSeed        string          `json:"worldSeed,omitempty"`
-	LastError        string          `json:"lastError,omitempty"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	Engine           EngineType       `json:"engine"`
+	MCVersion        string           `json:"mcVersion"`
+	CrossPlay        CrossPlayConfig  `json:"crossPlay"`
+	JavaPort         int              `json:"javaPort"`
+	BedrockPort      int              `json:"bedrockPort"`
+	MemoryMB         int              `json:"memoryMB"`
+	JVMPreset        JVMPreset        `json:"jvmPreset"`
+	JavaPath         string           `json:"javaPath,omitempty"`
+	AutoRestart      bool             `json:"autoRestart"`
+	AutoBackup       AutoBackupConfig `json:"autoBackup,omitempty"`
+	OfflineMode      bool             `json:"offlineMode"`
+	AllowCustomSkins *bool            `json:"allowCustomSkins"`
+	EULAAccepted     bool             `json:"eulaAccepted"`
+	CreatedAt        time.Time        `json:"createdAt"`
+	Path             string           `json:"path"`
+	Status           ServerStatus     `json:"status"`
+	ActiveWorld      string           `json:"activeWorld"`
+	WorldSeed        string           `json:"worldSeed,omitempty"`
+	SpawnCoords      *SpawnCoords     `json:"spawnCoords,omitempty"`
+	SpawnBiome       string           `json:"spawnBiome,omitempty"`
+	SpawnPinned      bool             `json:"spawnPinned,omitempty"`
+	LastError        string           `json:"lastError,omitempty"`
 }
 
 // CustomSkinsAllowed returns whether players are allowed to wear custom/third-party skins.
@@ -408,4 +425,25 @@ type CustomSkinsResponse struct {
 	Skins        []CustomSkinInfo  `json:"skins"`
 	KnownPlayers []string          `json:"knownPlayers"`
 	Assignments  map[string]string `json:"assignments,omitempty"`
+}
+
+type OnlineSkinItem struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Author             string `json:"author,omitempty"`
+	Source             string `json:"source"` // "player" or "crafty"
+	Variant            string `json:"variant"` // "classic" or "slim"
+	TextureHash        string `json:"textureHash"`
+	TextureURL         string `json:"textureUrl"`
+	PreviewURL         string `json:"previewUrl"`
+	FallbackPreviewURL string `json:"fallbackPreviewUrl"`
+	PlayersCount       int    `json:"playersCount,omitempty"`
+	ViewsCount         int    `json:"viewsCount,omitempty"`
+}
+
+type OnlineSkinSearchResponse struct {
+	Query   string           `json:"query"`
+	Page    int              `json:"page"`
+	HasMore bool             `json:"hasMore"`
+	Skins   []OnlineSkinItem `json:"skins"`
 }

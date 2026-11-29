@@ -1,8 +1,75 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Download, Info, Loader2, Package, RotateCcw, Sparkles, Trash2, Upload, UserCheck } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  Globe2,
+  Info,
+  Loader2,
+  Package,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  UserCheck,
+  Users,
+} from 'lucide-react';
 import { apiFetch, formatBytes, getApiBaseUrl } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
-import { CustomSkinUploadResult, CustomSkinsResponse, PackInfo, ServerInstance } from '../types';
+import {
+  CustomSkinUploadResult,
+  CustomSkinsResponse,
+  OnlineSkinItem,
+  OnlineSkinSearchResponse,
+  PackInfo,
+  ServerInstance,
+} from '../types';
+
+function extractMojangSkinHash(textureUrl?: string): string | null {
+  if (!textureUrl) return null;
+  const m = /\/texture\/([a-fA-F0-9]{16,128})(?:[?#]|$)/.exec(textureUrl.trim());
+  return m ? m[1].toLowerCase() : null;
+}
+
+const SkinPreviewImg: React.FC<{
+  primaryUrl: string;
+  fallbackUrl?: string;
+  rawTextureUrl?: string;
+  alt: string;
+  className?: string;
+}> = ({ primaryUrl, fallbackUrl, rawTextureUrl, alt, className }) => {
+  const candidates = [primaryUrl, fallbackUrl, rawTextureUrl].filter((u): u is string => Boolean(u && u.trim()));
+  const [idx, setIdx] = useState(0);
+
+  useEffect(() => {
+    setIdx(0);
+  }, [primaryUrl, fallbackUrl, rawTextureUrl]);
+
+  const src = candidates[idx] || '';
+  if (!src) {
+    return (
+      <div className={`flex items-center justify-center rounded-lg border border-white/10 bg-slate-900 text-[10px] font-bold text-violet-300 ${className || ''}`}>
+        PNG
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => {
+        if (idx + 1 < candidates.length) {
+          setIdx((i) => i + 1);
+        }
+      }}
+      style={{ imageRendering: idx === candidates.length - 1 ? 'pixelated' : 'auto' }}
+      className={className}
+    />
+  );
+};
 
 interface Props {
   server: ServerInstance | null;
@@ -26,17 +93,76 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
   const [installingPlugin, setInstallingPlugin] = useState(false);
   const [skinStatus, setSkinStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const GALLERY_TAGS = [
+    { q: '', isTrending: true, label: t.skinGalleryTrendingChip },
+    { q: 'anime', label: 'Anime' },
+    { q: 'knight', label: 'Knight' },
+    { q: 'girl', label: 'Girl' },
+    { q: 'boy', label: 'Boy' },
+    { q: 'samurai', label: 'Samurai' },
+    { q: 'cat', label: 'Cat' },
+    { q: 'gojo', label: 'Gojo' },
+    { q: 'steve', label: 'Steve' },
+  ];
+  const [galleryQuery, setGalleryQuery] = useState('');
+  const [activeGalleryQuery, setActiveGalleryQuery] = useState('');
+  const [galleryPage, setGalleryPage] = useState(1);
+  const [galleryHasMore, setGalleryHasMore] = useState(false);
+  const [gallerySkins, setGallerySkins] = useState<OnlineSkinItem[]>([]);
+  const [loadingGallery, setLoadingGallery] = useState(false);
+  const [galleryErr, setGalleryErr] = useState('');
+  const [importingSkinKey, setImportingSkinKey] = useState('');
+  const [galleryLoadedServerId, setGalleryLoadedServerId] = useState('');
+
   useEffect(() => {
     setStatus(null);
     setSkinStatus(null);
     setPlayerName('');
+    setGalleryErr('');
     if (server) {
       void loadPacks();
       void loadCustomSkins();
     } else {
       setSkinsData(null);
+      setGalleryLoadedServerId('');
     }
   }, [server?.id]);
+
+  const fetchGallery = async (q: string, page: number, append: boolean) => {
+    setLoadingGallery(true);
+    setGalleryErr('');
+    try {
+      const res = await apiFetch<OnlineSkinSearchResponse>(
+        `/api/skins/gallery?q=${encodeURIComponent(q)}&page=${page}`,
+      );
+      setActiveGalleryQuery(q);
+      setGalleryPage(res.page || page);
+      setGalleryHasMore(Boolean(res.hasMore));
+      setGallerySkins((prev) => {
+        if (!append) return res.skins || [];
+        const seen = new Set(prev.map((x) => x.textureHash));
+        const merged = [...prev];
+        for (const item of res.skins || []) {
+          if (!seen.has(item.textureHash)) {
+            seen.add(item.textureHash);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+    } catch (e: unknown) {
+      setGalleryErr(e instanceof Error ? e.message : t.skinGalleryErr);
+    } finally {
+      setLoadingGallery(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!server || !skinsData?.supported) return;
+    if (galleryLoadedServerId === server.id) return;
+    setGalleryLoadedServerId(server.id);
+    void fetchGallery('', 1, false);
+  }, [server?.id, skinsData?.supported, galleryLoadedServerId]);
 
   const loadPacks = async () => {
     if (!server) return;
@@ -80,6 +206,22 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
     }
   };
 
+  const showSkinSavedStatus = (res: CustomSkinUploadResult) => {
+    if (res.mode === 'bedrock_pack' || skinsData?.mode === 'bedrock_pack') {
+      const dim = res.skin.width && res.skin.height ? ` (${res.skin.width}x${res.skin.height})` : '';
+      setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.bedrockSkinAddedMsg}${dim}` });
+      return;
+    }
+    const resizeTag = res.resized ? ` (${t.pngSkinResizedNote})` : '';
+    if (res.appliedLive && res.appliedTo) {
+      setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.pngSkinAppliedLiveMsg} ${res.appliedTo}${resizeTag}` });
+    } else if (res.queuedForJoin && res.appliedTo) {
+      setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.pngSkinQueuedMsg} ${res.appliedTo} ${t.pngSkinQueuedNote}${resizeTag}` });
+    } else {
+      setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.pngSkinSavedOfflineMsg}${resizeTag}` });
+    }
+  };
+
   const handleUploadPngSkin = async (file: File) => {
     if (!server) return;
     setUploadingSkin(true);
@@ -96,25 +238,39 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
         method: 'POST',
         body: fd,
       });
-      if (res.mode === 'bedrock_pack' || skinsData?.mode === 'bedrock_pack') {
-        const dim = res.skin.width && res.skin.height ? ` (${res.skin.width}x${res.skin.height})` : '';
-        setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.bedrockSkinAddedMsg}${dim}` });
-      } else {
-        const resizeTag = res.resized ? ` (${t.pngSkinResizedNote})` : '';
-        if (res.appliedLive && res.appliedTo) {
-          setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.pngSkinAppliedLiveMsg} ${res.appliedTo}${resizeTag}` });
-        } else if (res.queuedForJoin && res.appliedTo) {
-          setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.pngSkinQueuedMsg} ${res.appliedTo} ${t.pngSkinQueuedNote}${resizeTag}` });
-        } else {
-          setSkinStatus({ type: 'success', text: `"${res.skin.name}" ${t.pngSkinSavedOfflineMsg}${resizeTag}` });
-        }
-      }
+      showSkinSavedStatus(res);
       setSkinName('');
       await loadCustomSkins();
     } catch (e: unknown) {
       setSkinStatus({ type: 'error', text: e instanceof Error ? e.message : t.uploadErr });
     } finally {
       setUploadingSkin(false);
+    }
+  };
+
+  const handleImportOnlineSkin = async (item: OnlineSkinItem) => {
+    if (!server) return;
+    const key = item.id || item.textureHash;
+    setImportingSkinKey(key);
+    setSkinStatus(null);
+    try {
+      const chosenName = skinName.trim() || item.name;
+      const res = await apiFetch<CustomSkinUploadResult>(`/api/servers/${server.id}/skins/import-online`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: chosenName,
+          textureHash: item.textureHash,
+          variant: item.variant || skinVariant,
+          playerName: skinsData?.mode === 'skinsrestorer' ? playerName.trim() : '',
+        }),
+      });
+      showSkinSavedStatus(res);
+      setSkinName('');
+      await loadCustomSkins();
+    } catch (e: unknown) {
+      setSkinStatus({ type: 'error', text: e instanceof Error ? e.message : t.uploadErr });
+    } finally {
+      setImportingSkinKey('');
     }
   };
 
@@ -198,6 +354,162 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
   if (!server) {
     return <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-400">{t.selectServerFirst}</div>;
   }
+
+  const renderOnlineGalleryBlock = () => (
+    <div className="mt-2 space-y-3 rounded-2xl border border-cyan-500/25 bg-slate-950/55 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h4 className="flex items-center gap-2 text-sm font-bold text-white">
+            <Globe2 className="h-4 w-4 text-cyan-400" />
+            {t.skinGalleryTitle}
+          </h4>
+          <p className="mt-0.5 text-[11px] text-slate-400">{t.skinGalleryDesc}</p>
+        </div>
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void fetchGallery(galleryQuery.trim(), 1, false);
+        }}
+        className="flex flex-wrap gap-2"
+      >
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            value={galleryQuery}
+            onChange={(e) => setGalleryQuery(e.target.value)}
+            placeholder={t.skinGallerySearchPlaceholder}
+            className="w-full rounded-xl border border-white/10 bg-slate-900/90 py-2 pl-9 pr-3 text-xs text-white outline-none focus:border-cyan-400"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={loadingGallery}
+          className="flex items-center gap-1.5 rounded-xl bg-cyan-500/20 px-4 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-50"
+        >
+          {loadingGallery && gallerySkins.length === 0 ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+          {t.skinGallerySearchBtn}
+        </button>
+      </form>
+
+      <div className="flex flex-wrap gap-1.5">
+        {GALLERY_TAGS.map((tag) => {
+          const active = activeGalleryQuery.toLowerCase() === tag.q.toLowerCase();
+          return (
+            <button
+              key={tag.q || '_trending'}
+              type="button"
+              onClick={() => {
+                setGalleryQuery(tag.q);
+                void fetchGallery(tag.q, 1, false);
+              }}
+              className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                active
+                  ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                  : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/20 hover:bg-white/10'
+              }`}
+            >
+              {tag.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {galleryErr && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          {galleryErr}
+        </div>
+      )}
+
+      {loadingGallery && gallerySkins.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+          {t.skinGallerySearching}
+        </div>
+      ) : gallerySkins.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-white/10 py-6 text-center text-xs text-slate-500">
+          {t.skinGalleryEmpty}
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            {gallerySkins.map((item) => {
+              const key = item.id || item.textureHash;
+              const isAdding = importingSkinKey === key;
+              return (
+                <div
+                  key={`${item.source}-${item.textureHash}`}
+                  className="flex flex-col justify-between gap-2 rounded-2xl border border-white/10 bg-slate-900/70 p-2.5 transition hover:border-cyan-400/35"
+                >
+                  <div className="flex flex-col items-center">
+                    <div className="flex h-28 w-full items-center justify-center rounded-xl bg-slate-950/80 p-1.5">
+                      <SkinPreviewImg
+                        primaryUrl={item.previewUrl}
+                        fallbackUrl={item.fallbackPreviewUrl}
+                        rawTextureUrl={item.textureUrl}
+                        alt={item.name}
+                        className="h-full max-w-full object-contain"
+                      />
+                    </div>
+                    <div className="mt-2 w-full text-center">
+                      <div className="truncate text-xs font-bold text-white" title={item.name}>
+                        {item.name}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                            item.source === 'player'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-cyan-500/15 text-cyan-300'
+                          }`}
+                        >
+                          {item.source === 'player' ? t.skinGalleryPlayerBadge : t.skinGalleryCommunityBadge}
+                        </span>
+                        <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] uppercase text-violet-300">
+                          {item.variant}
+                        </span>
+                      </div>
+                      {typeof item.playersCount === 'number' && item.playersCount > 0 && (
+                        <div className="mt-1 flex items-center justify-center gap-1 text-[10px] text-slate-400">
+                          <Users className="h-2.5 w-2.5" />
+                          <span>{item.playersCount.toLocaleString()} {t.skinGalleryUsersSuffix}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isAdding || Boolean(importingSkinKey)}
+                    onClick={() => void handleImportOnlineSkin(item)}
+                    className="flex w-full items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-violet-500/80 to-cyan-500/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
+                  >
+                    {isAdding ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                    {isAdding ? t.skinGalleryAdding : t.skinGalleryAddBtn}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {galleryHasMore && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                disabled={loadingGallery}
+                onClick={() => void fetchGallery(activeGalleryQuery, galleryPage + 1, true)}
+                className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-50"
+              >
+                {loadingGallery && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {t.skinGalleryLoadMore}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -393,13 +705,23 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
             </div>
           ) : (
             <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {skinsData.skins.map((s) => (
+              {skinsData.skins.map((s) => {
+                const texHash = extractMojangSkinHash(s.textureUrl);
+                return (
                 <div
                   key={s.name}
                   className="flex items-center justify-between gap-2.5 rounded-2xl border border-white/10 bg-slate-950/60 p-3"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    {s.textureUrl ? (
+                    {texHash ? (
+                      <SkinPreviewImg
+                        primaryUrl={`https://visage.surgeplay.com/full/192/${texHash}`}
+                        fallbackUrl={`https://mc-heads.net/body/${texHash}/120`}
+                        rawTextureUrl={s.textureUrl}
+                        alt={s.name}
+                        className="h-12 w-10 shrink-0 rounded-lg border border-white/10 bg-slate-900 object-contain p-0.5"
+                      />
+                    ) : s.textureUrl ? (
                       <img
                         src={s.textureUrl}
                         alt={s.name}
@@ -436,9 +758,12 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
+
+          {renderOnlineGalleryBlock()}
 
           <p className="text-[11px] text-cyan-200/80">{t.pngSkinBedrockTip}</p>
         </div>
@@ -578,6 +903,8 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
           )}
 
           <p className="text-[11px] text-cyan-200/80">{t.bedrockSkinHowTo}</p>
+
+          {renderOnlineGalleryBlock()}
         </div>
       )}
 

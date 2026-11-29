@@ -7,6 +7,8 @@ export interface SeedPreset {
   nameEn: string;
   descTr: string;
   descEn: string;
+  spawnBiome?: string;
+  spawnCoords?: { x: number; y: number; z: number };
 }
 
 export const SEED_PRESETS: SeedPreset[] = [
@@ -29,16 +31,18 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Cherry Grove',
     descTr: 'Resmi şablon: dağlık kiraz ormanı ve yakında Trail Ruins',
     descEn: 'Official template: scenic Cherry Grove & nearby Trail Ruins',
+    spawnBiome: 'minecraft:cherry_grove',
   },
   {
     id: 'pale-garden',
-    seed: '-7970416755180496706',
+    seed: '2668945730408983764',
     emoji: '🌫️',
     accent: 'border-slate-400/40 bg-slate-500/15',
     nameTr: 'Soluk Bahçe',
     nameEn: 'Pale Garden',
-    descTr: 'Doğrudan Soluk Bahçe başlangıcı; Trial Chamber ve Antik Şehir yakın',
-    descEn: 'Direct Pale Garden spawn near Trial Chamber & Ancient City',
+    descTr: '1.21.4+ Java/Bedrock uyumlu: sisli göl kenarında devasa Soluk Bahçe başlangıcı',
+    descEn: '1.21.4+ Java/Bedrock parity: massive Pale Garden beside a scenic lake',
+    spawnBiome: 'minecraft:pale_garden',
   },
   {
     id: 'coastal-village',
@@ -49,6 +53,7 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Coastal Village',
     descTr: 'Resmi şablon: ılık okyanus kıyısı, takımadalar ve sahil köyü',
     descEn: 'Official template: beach archipelago & coastal village',
+    spawnBiome: 'structure:#minecraft:village',
   },
   {
     id: 'bamboo-forest',
@@ -59,6 +64,7 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Bamboo Forest',
     descTr: 'Resmi şablon: bambu ormanı başlangıcı ve yakında Kara Orman',
     descEn: 'Official template: bamboo jungle spawn bordered by dark forest',
+    spawnBiome: 'minecraft:bamboo_jungle',
   },
   {
     id: 'lush-caves',
@@ -69,6 +75,7 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Lush Caves',
     descTr: 'Resmi şablon: orman gölü yanında açık Lush Caves mağara girişi',
     descEn: 'Official template: forest lake with open Lush Caves cavern entrance',
+    spawnBiome: 'minecraft:lush_caves',
   },
   {
     id: 'mangrove-swamp',
@@ -79,6 +86,7 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Mangrove Swamp',
     descTr: 'Resmi şablon: savan kenarında geniş mangrov bataklığı',
     descEn: 'Official template: savanna edge surrounded by vast mangrove swamp',
+    spawnBiome: 'minecraft:mangrove_swamp',
   },
   {
     id: 'mushroom-island',
@@ -89,6 +97,7 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Mushroom Island',
     descTr: 'Resmi şablon: güneybatısında güvenli Mushroom Fields mantar adası',
     descEn: 'Official template: island beach spawn right beside Mushroom Fields',
+    spawnBiome: 'minecraft:mushroom_fields',
   },
   {
     id: 'badlands-mesa',
@@ -99,6 +108,7 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Mesa Plateau',
     descTr: 'Resmi şablon: cangıl kıyısında geniş Badlands & terakota platoları',
     descEn: 'Official template: rocky jungle coast beside expansive Badlands',
+    spawnBiome: 'minecraft:badlands',
   },
   {
     id: 'deep-dark',
@@ -109,5 +119,6 @@ export const SEED_PRESETS: SeedPreset[] = [
     nameEn: 'Deep Dark',
     descTr: 'Resmi şablon: ağaçlı badlands altında Deep Dark ve Antik Şehir',
     descEn: 'Official template: wooded badlands above Deep Dark & Ancient City',
+    spawnBiome: 'minecraft:deep_dark',
   },
 ];

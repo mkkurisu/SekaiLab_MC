@@ -80,6 +80,7 @@ func NewServer(store *storage.Store, manager *engine.Manager, playit *network.Pl
 		},
 	}
 	if manager != nil {
+		manager.SetAutoBackupFunc(worlds.CreateAutoBackup)
 		manager.SetOnPlayerJoin(func(inst models.ServerInstance, playerName string) {
 			if addons.SkinModeForEngine(inst.Engine) != "skinsrestorer" {
 				return
@@ -288,7 +289,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/servers/{id}/packs/export-mrpack", s.handleExportMRPack)
 	mux.HandleFunc("GET /packs/{id}/{filename}", s.handleServePackFile)
 	mux.HandleFunc("GET /api/servers/{id}/skins", s.handleListCustomSkins)
+	mux.HandleFunc("GET /api/skins/gallery", s.handleSearchOnlineSkins)
 	mux.HandleFunc("POST /api/servers/{id}/skins/upload-png", s.handleUploadCustomPNGSkin)
+	mux.HandleFunc("POST /api/servers/{id}/skins/import-online", s.handleImportOnlineSkin)
 	mux.HandleFunc("POST /api/servers/{id}/skins/apply", s.handleApplyCustomSkin)
 	mux.HandleFunc("POST /api/servers/{id}/skins/install-plugin", s.handleInstallSkinsPlugin)
 	mux.HandleFunc("GET /api/servers/{id}/skins/export-mcpack", s.handleExportBedrockSkinPack)
@@ -303,6 +306,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/servers/{id}/worlds/{name}", s.handleDeleteWorld)
 	mux.HandleFunc("GET /api/servers/{id}/backups", s.handleListBackups)
 	mux.HandleFunc("POST /api/servers/{id}/backups", s.handleCreateBackup)
+	mux.HandleFunc("POST /api/servers/{id}/backups/live", s.handleTriggerLiveBackup)
 	mux.HandleFunc("POST /api/servers/{id}/backups/{filename}/restore", s.handleRestoreBackup)
 	mux.HandleFunc("DELETE /api/servers/{id}/backups/{filename}", s.handleDeleteBackup)
 
@@ -949,17 +953,18 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name             *string                 `json:"name"`
-		MemoryMB         *int                    `json:"memoryMB"`
-		JVMPreset        *models.JVMPreset       `json:"jvmPreset"`
-		JavaPort         *int                    `json:"javaPort"`
-		BedrockPort      *int                    `json:"bedrockPort"`
-		AutoRestart      *bool                   `json:"autoRestart"`
-		OfflineMode      *bool                   `json:"offlineMode"`
-		AllowCustomSkins *bool                   `json:"allowCustomSkins"`
-		EULAAccepted     *bool                   `json:"eulaAccepted"`
-		JavaPath         *string                 `json:"javaPath"`
-		CrossPlay        *models.CrossPlayConfig `json:"crossPlay"`
+		Name             *string                  `json:"name"`
+		MemoryMB         *int                     `json:"memoryMB"`
+		JVMPreset        *models.JVMPreset        `json:"jvmPreset"`
+		JavaPort         *int                     `json:"javaPort"`
+		BedrockPort      *int                     `json:"bedrockPort"`
+		AutoRestart      *bool                    `json:"autoRestart"`
+		AutoBackup       *models.AutoBackupConfig `json:"autoBackup"`
+		OfflineMode      *bool                    `json:"offlineMode"`
+		AllowCustomSkins *bool                    `json:"allowCustomSkins"`
+		EULAAccepted     *bool                    `json:"eulaAccepted"`
+		JavaPath         *string                  `json:"javaPath"`
+		CrossPlay        *models.CrossPlayConfig  `json:"crossPlay"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -983,6 +988,18 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 	if body.AutoRestart != nil {
 		inst.AutoRestart = *body.AutoRestart
 	}
+	if body.AutoBackup != nil {
+		ab := *body.AutoBackup
+		if ab.IntervalMinutes < 5 {
+			ab.IntervalMinutes = 5
+		} else if ab.IntervalMinutes > 1440 {
+			ab.IntervalMinutes = 1440
+		}
+		if ab.MaxKeep < 0 {
+			ab.MaxKeep = 0
+		}
+		inst.AutoBackup = ab
+	}
 	if body.OfflineMode != nil {
 		inst.OfflineMode = *body.OfflineMode
 	}
@@ -1005,6 +1022,9 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.OfflineMode != nil || body.AllowCustomSkins != nil || body.CrossPlay != nil {
 		_ = engine.SyncServerSettings(inst)
+	}
+	if body.AutoBackup != nil {
+		s.manager.ReloadAutoBackup(id)
 	}
 	writeJSON(w, http.StatusOK, inst)
 }
@@ -1608,52 +1628,110 @@ func (s *Server) handleUploadCustomPNGSkin(w http.ResponseWriter, r *http.Reques
 		skinName = strings.TrimSuffix(header.Filename, filepath.Ext(header.Filename))
 	}
 	variant := strings.TrimSpace(r.FormValue("variant"))
-
-	if mode == "bedrock_pack" {
-		info, err := addons.SaveBedrockSkinPNG(inst, skinName, variant, rawBytes)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"skin":    info,
-			"mode":    mode,
-			"resized": false,
-		})
-		return
-	}
-
-	normalized, resized, err := addons.NormalizeMinecraftSkinPNG(rawBytes)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	playerName := strings.TrimSpace(r.FormValue("playerName"))
 
-	val, sig, _, _, err := addons.UploadPNGToMineSkin(r.Context(), normalized, variant)
+	payload, statusCode, err := s.saveServerSkinPNG(r.Context(), inst, skinName, variant, playerName, rawBytes)
+	if err != nil {
+		writeError(w, statusCode, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleSearchOnlineSkins(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	page, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("page")))
+	if page < 1 {
+		page = 1
+	}
+	res, err := addons.SearchOnlineSkins(r.Context(), q, page)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleImportOnlineSkin(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	inst, err := s.store.GetInstance(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var body struct {
+		Name        string `json:"name"`
+		TextureHash string `json:"textureHash"`
+		Variant     string `json:"variant"`
+		PlayerName  string `json:"playerName"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rawBytes, err := addons.DownloadMojangTexturePNG(r.Context(), body.TextureHash)
+	if err != nil {
+		status := http.StatusBadGateway
+		if addons.ExtractTextureHash(body.TextureHash) == "" {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	payload, statusCode, err := s.saveServerSkinPNG(r.Context(), inst, body.Name, body.Variant, body.PlayerName, rawBytes)
+	if err != nil {
+		writeError(w, statusCode, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) saveServerSkinPNG(ctx context.Context, inst models.ServerInstance, skinName, variant, playerName string, rawBytes []byte) (map[string]any, int, error) {
+	mode := addons.SkinModeForEngine(inst.Engine)
+	if mode == "unsupported" {
+		return nil, http.StatusBadRequest, fmt.Errorf("ozel PNG skin yukleme bu sunucu motorunda desteklenmiyor")
+	}
+
+	if mode == "bedrock_pack" {
+		info, err := addons.SaveBedrockSkinPNG(inst, skinName, variant, rawBytes)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return map[string]any{
+			"skin":    info,
+			"mode":    mode,
+			"resized": false,
+		}, http.StatusOK, nil
+	}
+
+	normalized, resized, err := addons.NormalizeMinecraftSkinPNG(rawBytes)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+
+	val, sig, _, _, err := addons.UploadPNGToMineSkin(ctx, normalized, variant)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
 	info, err := addons.SaveSkinsRestorerCustomSkin(inst, skinName, val, sig)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+		return nil, http.StatusInternalServerError, err
 	}
 
 	hasPlugin := addons.HasSkinsRestorerPlugin(inst)
 	appliedLive := false
 	queuedForJoin := false
 	appliedTo := ""
-	if playerName != "" {
-		metrics, _ := s.manager.GetMetrics(id)
+	cleanPlayer := strings.TrimSpace(playerName)
+	if cleanPlayer != "" {
+		metrics, _ := s.manager.GetMetrics(inst.ID)
 		known := addons.ListKnownPlayerNames(inst, metrics.Players)
-		target := addons.ResolveTargetPlayerName(playerName, known)
+		target := addons.ResolveTargetPlayerName(cleanPlayer, known)
 		if target != "" {
 			_ = addons.SavePlayerSkinAssignment(inst, target, info.Name)
 			appliedTo = target
-			if hasPlugin && s.manager.IsRunning(id) && isPlayerOnline(metrics.Players, target) {
-				if cmdErr := s.manager.SendCommand(id, fmt.Sprintf("skin set %s %s", info.Name, target)); cmdErr == nil {
+			if hasPlugin && s.manager.IsRunning(inst.ID) && isPlayerOnline(metrics.Players, target) {
+				if cmdErr := s.manager.SendCommand(inst.ID, fmt.Sprintf("skin set %s %s", info.Name, target)); cmdErr == nil {
 					appliedLive = true
 				}
 			}
@@ -1661,7 +1739,7 @@ func (s *Server) handleUploadCustomPNGSkin(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"skin":          info,
 		"mode":          mode,
 		"resized":       resized,
@@ -1669,7 +1747,7 @@ func (s *Server) handleUploadCustomPNGSkin(w http.ResponseWriter, r *http.Reques
 		"appliedLive":   appliedLive,
 		"queuedForJoin": queuedForJoin,
 		"hasPlugin":     hasPlugin,
-	})
+	}, http.StatusOK, nil
 }
 
 func (s *Server) handleApplyCustomSkin(w http.ResponseWriter, r *http.Request) {
@@ -1994,6 +2072,34 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleTriggerLiveBackup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	inst, err := s.store.GetInstance(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if s.manager.IsRunning(id) {
+		info, liveErr := s.manager.PerformLiveBackup(r.Context(), id, false)
+		if liveErr != nil {
+			status := http.StatusInternalServerError
+			if strings.Contains(liveErr.Error(), "zaten devam ediyor") || strings.Contains(liveErr.Error(), "already in progress") {
+				status = http.StatusConflict
+			}
+			writeError(w, status, liveErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+		return
+	}
+	info, _, bErr := worlds.CreateAutoBackup(inst, inst.AutoBackup.MaxKeep)
+	if bErr != nil {
+		writeError(w, http.StatusBadRequest, bErr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
   BatteryCharging,
   Check,
   ChevronRight,
+  Clock,
   Cpu,
   Download,
   Globe2,
@@ -12,6 +14,7 @@ import {
   Link2,
   Loader2,
   PowerOff,
+  RefreshCw,
   Save,
   Server,
   Settings,
@@ -23,7 +26,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getAndroidBridge, getRemoteConnection } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
-import { AppConfig, JVMPreset, ServerInstance, SystemOverview } from '../types';
+import { AppConfig, BackupInfo, JVMPreset, ServerInstance, SystemOverview } from '../types';
 import { RemoteConnectPage } from './RemoteConnectPage';
 
 type SettingsSection = 'menu' | 'server' | 'language' | 'remote' | 'app';
@@ -68,6 +71,11 @@ export const SettingsPage: React.FC<Props> = ({
   const [javaPort, setJavaPort] = useState(25565);
   const [bedrockPort, setBedrockPort] = useState(19132);
   const [autoRestart, setAutoRestart] = useState(false);
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+  const [autoBackupInterval, setAutoBackupInterval] = useState(30);
+  const [autoBackupMaxKeep, setAutoBackupMaxKeep] = useState(5);
+  const [autoBackupAnnounce, setAutoBackupAnnounce] = useState(true);
+  const [testingLiveBackup, setTestingLiveBackup] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
   const [allowCustomSkins, setAllowCustomSkins] = useState(true);
   const [curseforgeKey, setCurseforgeKey] = useState(config?.curseforgeApiKey || '');
@@ -139,6 +147,18 @@ export const SettingsPage: React.FC<Props> = ({
     setJavaPort(server.javaPort);
     setBedrockPort(server.crossPlay?.enabled ? server.crossPlay.bedrockPort : server.bedrockPort);
     setAutoRestart(server.autoRestart);
+    setAutoBackupEnabled(Boolean(server.autoBackup?.enabled));
+    setAutoBackupInterval(
+      server.autoBackup?.intervalMinutes && server.autoBackup.intervalMinutes >= 5
+        ? server.autoBackup.intervalMinutes
+        : 30,
+    );
+    setAutoBackupMaxKeep(
+      typeof server.autoBackup?.maxKeep === 'number' ? server.autoBackup.maxKeep : 5,
+    );
+    setAutoBackupAnnounce(
+      server.autoBackup ? Boolean(server.autoBackup.announceInGame) : true,
+    );
     setOfflineMode(Boolean(server.offlineMode));
     setAllowCustomSkins(server.allowCustomSkins !== false);
     apiFetch<Record<string, string>>(`/api/servers/${server.id}/properties`)
@@ -182,6 +202,12 @@ export const SettingsPage: React.FC<Props> = ({
           javaPort,
           bedrockPort,
           autoRestart,
+          autoBackup: {
+            enabled: autoBackupEnabled,
+            intervalMinutes: autoBackupInterval,
+            maxKeep: autoBackupMaxKeep,
+            announceInGame: autoBackupAnnounce,
+          },
           offlineMode,
           allowCustomSkins,
           crossPlay: { ...server.crossPlay, bedrockPort },
@@ -241,6 +267,23 @@ export const SettingsPage: React.FC<Props> = ({
       setMsg({ type: 'error', text: e instanceof Error ? e.message : t.lagFail });
     } finally {
       setOptimizing(false);
+    }
+  };
+
+  const handleTestLiveBackup = async () => {
+    if (!server) return;
+    setTestingLiveBackup(true);
+    setMsg(null);
+    try {
+      const bkp = await apiFetch<BackupInfo>(`/api/servers/${server.id}/backups/live`, {
+        method: 'POST',
+      });
+      setMsg({ type: 'success', text: `${t.autoBackupTestSuccess} ${bkp.filename}` });
+      onRefresh();
+    } catch (e: unknown) {
+      setMsg({ type: 'error', text: e instanceof Error ? e.message : t.saveErr });
+    } finally {
+      setTestingLiveBackup(false);
     }
   };
 
@@ -769,15 +812,6 @@ export const SettingsPage: React.FC<Props> = ({
               />
             </div>
           )}
-          <label className="flex items-center gap-2.5 self-end rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-200">
-            <input
-              type="checkbox"
-              checked={autoRestart}
-              onChange={(e) => setAutoRestart(e.target.checked)}
-              className="h-4 w-4 accent-emerald-500"
-            />
-            {t.autoRestartLabel}
-          </label>
         </div>
 
         <div className="mt-4 space-y-3">
@@ -835,6 +869,104 @@ export const SettingsPage: React.FC<Props> = ({
               <p className="pl-7 text-[11px] text-cyan-300/90">{t.allowCustomSkinsTip}</p>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Watchdog & Scheduled Auto-Backup Card */}
+      <div className="glass-panel rounded-3xl border border-violet-500/25 p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-2 text-base font-bold text-white">
+              <RefreshCw className="h-4 w-4 text-violet-400" />
+              {t.watchdogCardTitle}
+            </h3>
+            <p className="mt-1 text-xs text-slate-400">{t.watchdogCardDesc}</p>
+          </div>
+          <button
+            type="button"
+            disabled={testingLiveBackup}
+            onClick={handleTestLiveBackup}
+            className="flex items-center gap-2 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+          >
+            {testingLiveBackup ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Archive className="h-3.5 w-3.5" />}
+            {testingLiveBackup ? t.autoBackupTestingBtn : t.autoBackupTestBtn}
+          </button>
+        </div>
+
+        <label className="flex items-center gap-3 rounded-2xl border border-white/10 bg-slate-950/55 px-4 py-3 text-sm text-slate-200">
+          <input
+            type="checkbox"
+            checked={autoRestart}
+            onChange={(e) => setAutoRestart(e.target.checked)}
+            className="h-4 w-4 accent-emerald-500"
+          />
+          <span className="font-medium text-white">{t.autoRestartLabel}</span>
+        </label>
+
+        <div className="rounded-2xl border border-white/10 bg-slate-950/55 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Clock className="h-4 w-4 text-cyan-400" />
+                {t.autoBackupTitle}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">{t.autoBackupDesc}</p>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+              <input
+                type="checkbox"
+                checked={autoBackupEnabled}
+                onChange={(e) => setAutoBackupEnabled(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              {t.autoBackupEnableLabel}
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-slate-400">{t.autoBackupIntervalLabel}</label>
+              <select
+                value={autoBackupInterval}
+                onChange={(e) => setAutoBackupInterval(Number(e.target.value))}
+                className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-xs font-semibold text-white outline-none"
+              >
+                <option value={15}>15 min</option>
+                <option value={30}>30 min</option>
+                <option value={60}>60 min (1h)</option>
+                <option value={120}>120 min (2h)</option>
+                <option value={360}>360 min (6h)</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-slate-400">{t.autoBackupMaxKeepLabel}</label>
+              <select
+                value={autoBackupMaxKeep}
+                onChange={(e) => setAutoBackupMaxKeep(Number(e.target.value))}
+                className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-xs font-semibold text-white outline-none"
+              >
+                <option value={3}>3</option>
+                <option value={5}>5</option>
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={0}>{t.autoBackupUnlimited}</option>
+              </select>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={autoBackupAnnounce}
+              onChange={(e) => setAutoBackupAnnounce(e.target.checked)}
+              className="h-4 w-4 accent-cyan-400"
+            />
+            {t.autoBackupAnnounceLabel}
+          </label>
+
+          {server.status !== 'online' && (
+            <p className="text-[11px] text-slate-400">{t.autoBackupTestOfflineHint}</p>
+          )}
         </div>
       </div>
 

@@ -28,17 +28,38 @@ var (
 	ansiEscapeRe  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	playerJoinRe  = regexp.MustCompile(`(?i):\s+([A-Za-z0-9_.\- ]{1,32})\s*(?:\[/[^\]]+\])?\s+logged in with entity id|Player connected:\s*([^,]+)`)
 	playerLeaveRe = regexp.MustCompile(`(?i):\s+([A-Za-z0-9_.\- ]{1,32})\s+lost connection|Player disconnected:\s*([^,]+)`)
-	serverReadyRe = regexp.MustCompile(`Done \([^)]+\)! For help, type "help"|Server started\.|Listening on /`)
-	tpsLineRe     = regexp.MustCompile(`TPS from last 1m, 5m, 15m:\s*\*?([0-9]+(?:[.,][0-9]+)?)`)
+	serverReadyRe  = regexp.MustCompile(`Done \([^)]+\)! For help, type "help"|Server started\.|Listening on /`)
+	tpsLineRe      = regexp.MustCompile(`TPS from last 1m, 5m, 15m:\s*\*?([0-9]+(?:[.,][0-9]+)?)`)
+	locateResultRe = regexp.MustCompile(`(?i)is at (?:block\s+)?\[?(-?\d+),?\s*(?:~|\(y\?\)|-?\d+),?\s*(-?\d+)\]?`)
+	locateFailRe   = regexp.MustCompile(`(?i)could not find|unknown biome|unknown structure|invalid biome|unable to find|no .* within reasonable distance`)
+)
+
+// AutoBackupFunc creates an automatic backup for an instance and returns the created metadata plus pruned file count.
+type AutoBackupFunc func(inst models.ServerInstance, maxKeep int) (models.BackupInfo, int, error)
+
+var (
+	watchdogWindow          = 3 * time.Minute
+	watchdogMaxCrashes      = 3
+	watchdogHealthyDuration = 60 * time.Second
+	watchdogBackoffs        = []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second}
+	autoBackupCountdownStep = 1 * time.Second
+	autoBackupFlushWait     = 2 * time.Second
+	spawnPinInitialDelay    = 1500 * time.Millisecond
+	spawnPinLocateTimeout   = 6 * time.Second
 )
 
 type runningProc struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	startedAt time.Time
-	stopCh    chan struct{}
-	stopping  bool
-	lanCancel context.CancelFunc
+	cmd              *exec.Cmd
+	stdin            io.WriteCloser
+	startedAt        time.Time
+	stopCh           chan struct{}
+	stopping         bool
+	lanCancel        context.CancelFunc
+	autoBackupCancel context.CancelFunc
+	backupMu         sync.Mutex
+	locateCh         chan models.SpawnCoords
+	locateFailCh     chan struct{}
+	spawnPinStarted  bool
 }
 
 type consoleState struct {
@@ -70,7 +91,10 @@ type Manager struct {
 	procs           map[string]*runningProc
 	consoles        map[string]*consoleState
 	maxPlayersCache map[string]cachedMaxPlayers
+	crashHistory    map[string][]time.Time
+	watchdogCancels map[string]context.CancelFunc
 	onPlayerJoin    func(inst models.ServerInstance, playerName string)
+	onAutoBackup    AutoBackupFunc
 	shuttingDown    bool
 }
 
@@ -81,12 +105,21 @@ func (m *Manager) SetOnPlayerJoin(fn func(inst models.ServerInstance, playerName
 	m.mu.Unlock()
 }
 
+// SetAutoBackupFunc registers the backup creator invoked by scheduled and manual live backups.
+func (m *Manager) SetAutoBackupFunc(fn AutoBackupFunc) {
+	m.mu.Lock()
+	m.onAutoBackup = fn
+	m.mu.Unlock()
+}
+
 func NewManager(store *storage.Store) *Manager {
 	return &Manager{
 		store:           store,
 		procs:           make(map[string]*runningProc),
 		consoles:        make(map[string]*consoleState),
 		maxPlayersCache: make(map[string]cachedMaxPlayers),
+		crashHistory:    make(map[string][]time.Time),
+		watchdogCancels: make(map[string]context.CancelFunc),
 	}
 }
 
@@ -214,6 +247,24 @@ func (m *Manager) CreateServer(req models.ServerInstance) (models.ServerInstance
 		}
 	}
 	req.WorldSeed = strings.TrimSpace(req.WorldSeed)
+	req.SpawnBiome = strings.TrimSpace(req.SpawnBiome)
+	if req.AutoBackup.IntervalMinutes == 0 && req.AutoBackup.MaxKeep == 0 && !req.AutoBackup.Enabled && !req.AutoBackup.AnnounceInGame {
+		req.AutoBackup = models.AutoBackupConfig{
+			Enabled:         false,
+			IntervalMinutes: 30,
+			MaxKeep:         5,
+			AnnounceInGame:  true,
+		}
+	} else {
+		if req.AutoBackup.IntervalMinutes <= 0 {
+			req.AutoBackup.IntervalMinutes = 30
+		} else {
+			req.AutoBackup.IntervalMinutes = clampAutoBackupInterval(req.AutoBackup.IntervalMinutes)
+		}
+		if req.AutoBackup.MaxKeep < 0 {
+			req.AutoBackup.MaxKeep = 0
+		}
+	}
 	if req.AllowCustomSkins == nil {
 		allow := true
 		req.AllowCustomSkins = &allow
@@ -336,6 +387,14 @@ func (m *Manager) IsRunning(id string) bool {
 }
 
 func (m *Manager) Start(id string) error {
+	m.cancelWatchdog(id)
+	m.mu.Lock()
+	delete(m.crashHistory, id)
+	m.mu.Unlock()
+	return m.startInternal(id, false)
+}
+
+func (m *Manager) startInternal(id string, fromWatchdog bool) error {
 	inst, err := m.store.GetInstance(id)
 	if err != nil {
 		return err
@@ -457,11 +516,16 @@ func (m *Manager) Start(id string) error {
 		wasStopping := proc.stopping
 		lanCancel := proc.lanCancel
 		proc.lanCancel = nil
+		autoBackupCancel := proc.autoBackupCancel
+		proc.autoBackupCancel = nil
 		m.mu.Unlock()
 		if lanCancel != nil {
 			lanCancel()
 		}
-		if proc.cmd.Process != nil {
+		if autoBackupCancel != nil {
+			autoBackupCancel()
+		}
+		if proc.cmd != nil && proc.cmd.Process != nil {
 			ClearProcessMetrics(int32(proc.cmd.Process.Pid))
 		}
 
@@ -493,9 +557,7 @@ func (m *Manager) Start(id string) error {
 		shuttingDown := m.shuttingDown
 		m.mu.Unlock()
 		if latest.AutoRestart && !wasStopping && !shuttingDown && waitErr != nil {
-			m.appendConsole(id, "INFO", Tr("[SekaiLab MC] Auto-Restart aktif, 3 saniye içinde yeniden başlatılıyor...", "[SekaiLab MC] Auto-Restart enabled, restarting in 3 seconds..."))
-			time.Sleep(3 * time.Second)
-			_ = m.Start(id)
+			m.scheduleWatchdogRestart(id, time.Since(proc.startedAt))
 		}
 	}()
 
@@ -851,6 +913,29 @@ func (m *Manager) readStream(id string, r io.Reader, defaultLevel string) {
 }
 
 func (m *Manager) processLineEvents(id, line string) {
+	m.mu.Lock()
+	var locCh chan models.SpawnCoords
+	var locFailCh chan struct{}
+	if proc, ok := m.procs[id]; ok {
+		locCh = proc.locateCh
+		locFailCh = proc.locateFailCh
+	}
+	m.mu.Unlock()
+
+	if locCh != nil {
+		if coords, matched := ParseLocateCoords(line); matched {
+			select {
+			case locCh <- coords:
+			default:
+			}
+		} else if locFailCh != nil && locateFailRe.MatchString(line) {
+			select {
+			case locFailCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
 	if serverReadyRe.MatchString(line) {
 		if inst, err := m.store.GetInstance(id); err == nil {
 			if inst.Status != models.StatusOnline {
@@ -872,6 +957,21 @@ func (m *Manager) processLineEvents(id, line string) {
 				if startLAN {
 					go RunJavaLANBroadcaster(lanCtx, inst.Name, inst.JavaPort, nil, "")
 				}
+			}
+			m.mu.Lock()
+			proc, hasProc := m.procs[id]
+			needAutoBackup := hasProc && proc.autoBackupCancel == nil
+			needSpawnPin := hasProc && !inst.SpawnPinned && !proc.spawnPinStarted &&
+				(strings.TrimSpace(inst.SpawnBiome) != "" || inst.SpawnCoords != nil)
+			if needSpawnPin {
+				proc.spawnPinStarted = true
+			}
+			m.mu.Unlock()
+			if needAutoBackup {
+				m.ReloadAutoBackup(id)
+			}
+			if needSpawnPin {
+				go m.runFirstBootSpawnPin(id, proc)
 			}
 		}
 	}
@@ -1019,6 +1119,8 @@ func (m *Manager) Stop(id string) error {
 }
 
 func (m *Manager) stopWithTimeout(id string, grace time.Duration) error {
+	m.cancelWatchdog(id)
+
 	m.mu.Lock()
 	proc, ok := m.procs[id]
 	if !ok {
@@ -1026,7 +1128,12 @@ func (m *Manager) stopWithTimeout(id string, grace time.Duration) error {
 		return nil
 	}
 	proc.stopping = true
+	autoBackupCancel := proc.autoBackupCancel
+	proc.autoBackupCancel = nil
 	m.mu.Unlock()
+	if autoBackupCancel != nil {
+		autoBackupCancel()
+	}
 
 	if inst, err := m.store.GetInstance(id); err == nil {
 		inst.Status = models.StatusStopping
@@ -1066,11 +1173,22 @@ func (m *Manager) Restart(id string) error {
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	m.shuttingDown = true
+	wdCancels := make([]context.CancelFunc, 0, len(m.watchdogCancels))
+	for id, c := range m.watchdogCancels {
+		if c != nil {
+			wdCancels = append(wdCancels, c)
+		}
+		delete(m.watchdogCancels, id)
+	}
 	ids := make([]string, 0, len(m.procs))
 	for id := range m.procs {
 		ids = append(ids, id)
 	}
 	m.mu.Unlock()
+
+	for _, c := range wdCancels {
+		c()
+	}
 
 	var wg sync.WaitGroup
 	for _, id := range ids {
@@ -1111,7 +1229,7 @@ func (m *Manager) GetMetrics(id string) (models.ServerMetrics, error) {
 	m.mu.Lock()
 	proc, ok := m.procs[id]
 	m.mu.Unlock()
-	if ok && proc.cmd.Process != nil {
+	if ok && proc.cmd != nil && proc.cmd.Process != nil {
 		metrics.PID = int32(proc.cmd.Process.Pid)
 		metrics.UptimeSec = int64(time.Since(proc.startedAt).Seconds())
 		cpuPct, memMB := ProbeProcessMetrics(metrics.PID)
@@ -1119,6 +1237,445 @@ func (m *Manager) GetMetrics(id string) (models.ServerMetrics, error) {
 		metrics.MemoryUsedMB = memMB
 	}
 	return metrics, nil
+}
+
+var watchdogStarter func(m *Manager, id string) error
+
+func clampAutoBackupInterval(min int) int {
+	if min < 5 {
+		return 5
+	}
+	if min > 1440 {
+		return 1440
+	}
+	return min
+}
+
+func (m *Manager) cancelWatchdog(id string) {
+	m.mu.Lock()
+	cancel := m.watchdogCancels[id]
+	delete(m.watchdogCancels, id)
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (m *Manager) scheduleWatchdogRestart(id string, uptime time.Duration) {
+	now := time.Now()
+
+	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return
+	}
+	if prev := m.watchdogCancels[id]; prev != nil {
+		prev()
+		delete(m.watchdogCancels, id)
+	}
+	if uptime >= watchdogHealthyDuration {
+		m.crashHistory[id] = nil
+	}
+	cutoff := now.Add(-watchdogWindow)
+	recent := make([]time.Time, 0, len(m.crashHistory[id])+1)
+	for _, ts := range m.crashHistory[id] {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	recent = append(recent, now)
+	m.crashHistory[id] = recent
+	crashCount := len(recent)
+
+	if crashCount > watchdogMaxCrashes {
+		m.mu.Unlock()
+		windowMins := int(watchdogWindow.Minutes())
+		if windowMins < 1 {
+			windowMins = 1
+		}
+		if IsEnglish() {
+			m.appendConsole(id, "ERROR", fmt.Sprintf("[Watchdog] Server crashed %d times within %d minutes — auto-restart paused to prevent a crash loop. Check logs and start manually.", crashCount, windowMins))
+		} else {
+			m.appendConsole(id, "ERROR", fmt.Sprintf("[Watchdog] Sunucu %d dakika içinde %d kez çöktü — sonsuz döngüyü önlemek için otomatik yeniden başlatma duraklatıldı. Lütfen logları kontrol edip manuel başlatın.", windowMins, crashCount))
+		}
+		return
+	}
+
+	idx := crashCount - 1
+	if idx >= len(watchdogBackoffs) {
+		idx = len(watchdogBackoffs) - 1
+	}
+	delay := watchdogBackoffs[idx]
+	wdCtx, wdCancel := context.WithCancel(context.Background())
+	m.watchdogCancels[id] = wdCancel
+	m.mu.Unlock()
+
+	delaySec := int(delay.Round(time.Second).Seconds())
+	if delaySec < 1 {
+		delaySec = 1
+	}
+	m.appendConsole(id, "WARN", fmt.Sprintf(
+		Tr("[Watchdog] Çökme algılandı (deneme %d/%d). %d saniye içinde yeniden başlatılıyor...", "[Watchdog] Crash detected (attempt %d/%d). Restarting in %d seconds..."),
+		crashCount, watchdogMaxCrashes, delaySec,
+	))
+
+	go func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-wdCtx.Done():
+			return
+		case <-timer.C:
+		}
+
+		m.mu.Lock()
+		delete(m.watchdogCancels, id)
+		shuttingDown := m.shuttingDown
+		_, alreadyRunning := m.procs[id]
+		m.mu.Unlock()
+		if shuttingDown || alreadyRunning {
+			return
+		}
+		latest, err := m.store.GetInstance(id)
+		if err != nil || !latest.AutoRestart {
+			return
+		}
+		restartFn := watchdogStarter
+		var restartErr error
+		if restartFn != nil {
+			restartErr = restartFn(m, id)
+		} else {
+			restartErr = m.startInternal(id, true)
+		}
+		if restartErr != nil {
+			m.appendConsole(id, "ERROR", fmt.Sprintf(Tr("[Watchdog] Yeniden başlatma başarısız: %v", "[Watchdog] Auto-restart failed: %v"), restartErr))
+		}
+	}()
+}
+
+// ReloadAutoBackup starts, updates, or cancels the periodic auto-backup loop for a running server.
+func (m *Manager) ReloadAutoBackup(id string) {
+	inst, err := m.store.GetInstance(id)
+
+	m.mu.Lock()
+	proc, ok := m.procs[id]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	prevCancel := proc.autoBackupCancel
+	proc.autoBackupCancel = nil
+
+	var newCtx context.Context
+	var intervalMin int
+	if err == nil && inst.AutoBackup.Enabled && inst.Status == models.StatusOnline {
+		var cancel context.CancelFunc
+		newCtx, cancel = context.WithCancel(context.Background())
+		proc.autoBackupCancel = cancel
+		intervalMin = clampAutoBackupInterval(inst.AutoBackup.IntervalMinutes)
+	}
+	m.mu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if newCtx != nil {
+		go m.runAutoBackupLoop(newCtx, id, intervalMin)
+	}
+}
+
+func (m *Manager) runAutoBackupLoop(ctx context.Context, id string, intervalMinutes int) {
+	ticker := time.NewTicker(time.Duration(intervalMinutes) * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := m.PerformLiveBackup(ctx, id, true); err != nil && ctx.Err() == nil {
+				m.appendConsole(id, "WARN", fmt.Sprintf(Tr("[Auto-Backup] Zamanlanmış yedekleme atlandı: %v", "[Auto-Backup] Scheduled backup skipped: %v"), err))
+			}
+		}
+	}
+}
+
+func sleepOrCancel(ctx context.Context, stopCh <-chan struct{}, d time.Duration) error {
+	if d <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-stopCh:
+			return fmt.Errorf("sunucu durduruldu")
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-stopCh:
+		return fmt.Errorf("sunucu durduruldu")
+	case <-timer.C:
+		return nil
+	}
+}
+
+// PerformLiveBackup announces an optional in-game countdown, flushes world state to disk, creates a backup ZIP, and announces completion.
+func (m *Manager) PerformLiveBackup(ctx context.Context, id string, isScheduled bool) (models.BackupInfo, error) {
+	m.mu.Lock()
+	proc, ok := m.procs[id]
+	backupFn := m.onAutoBackup
+	m.mu.Unlock()
+
+	if !ok {
+		return models.BackupInfo{}, fmt.Errorf("%s", Tr("sunucu çalışmıyor", "server is not running"))
+	}
+	if backupFn == nil {
+		return models.BackupInfo{}, fmt.Errorf("%s", Tr("yedekleme işleyicisi yapılandırılmamış", "backup handler is not configured"))
+	}
+	if !proc.backupMu.TryLock() {
+		return models.BackupInfo{}, fmt.Errorf("%s", Tr("canlı yedekleme zaten devam ediyor", "a live backup is already in progress"))
+	}
+	defer proc.backupMu.Unlock()
+
+	inst, err := m.store.GetInstance(id)
+	if err != nil {
+		return models.BackupInfo{}, err
+	}
+
+	announce := inst.AutoBackup.AnnounceInGame || !isScheduled
+	if announce {
+		_ = m.SendCommand(id, "say "+Tr("[SekaiLab MC] Dünya 5 saniye içinde kaydedilecek...", "[SekaiLab MC] Saving world in 5 seconds..."))
+		if err := sleepOrCancel(ctx, proc.stopCh, 2*autoBackupCountdownStep); err != nil {
+			return models.BackupInfo{}, err
+		}
+		for _, n := range []int{3, 2, 1} {
+			_ = m.SendCommand(id, fmt.Sprintf("say [SekaiLab MC] %d...", n))
+			if err := sleepOrCancel(ctx, proc.stopCh, autoBackupCountdownStep); err != nil {
+				return models.BackupInfo{}, err
+			}
+		}
+	}
+
+	info, pruned, err := m.flushAndCreateBackup(ctx, id, proc, inst, backupFn)
+	if err != nil {
+		m.appendConsole(id, "WARN", fmt.Sprintf(Tr("[Auto-Backup] Yedekleme başarısız: %v", "[Auto-Backup] Backup failed: %v"), err))
+		return models.BackupInfo{}, err
+	}
+
+	sizeMB := float64(info.SizeBytes) / (1024 * 1024)
+	if pruned > 0 {
+		m.appendConsole(id, "INFO", fmt.Sprintf(
+			Tr("[Auto-Backup] Yedek alındı: %s (%.1f MB, %d eski otomatik yedek temizlendi)", "[Auto-Backup] Backup created: %s (%.1f MB, pruned %d old auto-backup(s))"),
+			info.Filename, sizeMB, pruned,
+		))
+	} else {
+		m.appendConsole(id, "INFO", fmt.Sprintf(
+			Tr("[Auto-Backup] Yedek alındı: %s (%.1f MB)", "[Auto-Backup] Backup created: %s (%.1f MB)"),
+			info.Filename, sizeMB,
+		))
+	}
+
+	if announce {
+		_ = m.SendCommand(id, "say "+Tr("[SekaiLab MC] Sunucu kaydedildi ve yedeklendi!", "[SekaiLab MC] Server saved and backed up!"))
+	}
+	return info, nil
+}
+
+func (m *Manager) flushAndCreateBackup(ctx context.Context, id string, proc *runningProc, inst models.ServerInstance, backupFn AutoBackupFunc) (models.BackupInfo, int, error) {
+	switch inst.Engine {
+	case models.EngineBDS:
+		_ = m.SendCommand(id, "save hold")
+		defer func() { _ = m.SendCommand(id, "save resume") }()
+	case models.EnginePowerNukkitX:
+		_ = m.SendCommand(id, "save-all")
+	default:
+		_ = m.SendCommand(id, "save-off")
+		defer func() { _ = m.SendCommand(id, "save-on") }()
+		_ = m.SendCommand(id, "save-all")
+	}
+
+	if err := sleepOrCancel(ctx, proc.stopCh, autoBackupFlushWait); err != nil {
+		return models.BackupInfo{}, 0, err
+	}
+	return backupFn(inst, inst.AutoBackup.MaxKeep)
+}
+
+// UsesSnakeCaseGameRules reports whether the engine/version uses Minecraft 1.21.11+ / 26.x snake_case gamerules.
+func UsesSnakeCaseGameRules(eng models.EngineType, mcVersion string) bool {
+	if eng == models.EngineBDS || eng == models.EnginePowerNukkitX {
+		return false
+	}
+	base, _, _ := strings.Cut(strings.TrimSpace(mcVersion), "-")
+	if base == "" || strings.EqualFold(base, "latest") {
+		return true
+	}
+	parts := strings.Split(base, ".")
+	p0, err0 := strconv.Atoi(parts[0])
+	if err0 != nil {
+		return true
+	}
+	var p1, p2 int
+	if len(parts) > 1 {
+		p1, _ = strconv.Atoi(parts[1])
+	}
+	if len(parts) > 2 {
+		p2, _ = strconv.Atoi(parts[2])
+	}
+	if p0 >= 26 {
+		return true
+	}
+	if eng == models.EngineNeoForge {
+		return p0 > 21 || (p0 == 21 && p1 >= 11)
+	}
+	return p0 == 1 && (p1 > 21 || (p1 == 21 && p2 >= 11))
+}
+
+// BuildSpawnRadiusCommand returns the engine- and version-appropriate gamerule command for spawn spread radius.
+func BuildSpawnRadiusCommand(inst models.ServerInstance, radius int) string {
+	if inst.Engine == models.EngineBDS || inst.Engine == models.EnginePowerNukkitX {
+		return fmt.Sprintf("gamerule spawnradius %d", radius)
+	}
+	if UsesSnakeCaseGameRules(inst.Engine, inst.MCVersion) {
+		return fmt.Sprintf("gamerule respawn_radius %d", radius)
+	}
+	return fmt.Sprintf("gamerule spawnRadius %d", radius)
+}
+
+// BuildLocateCommand builds a biome or structure locate command tailored to the server engine.
+func BuildLocateCommand(eng models.EngineType, target string) string {
+	clean := strings.TrimSpace(target)
+	if clean == "" || eng == models.EnginePowerNukkitX {
+		return ""
+	}
+	isStruct := strings.HasPrefix(clean, "structure:")
+	if isStruct {
+		clean = strings.TrimSpace(strings.TrimPrefix(clean, "structure:"))
+	}
+	if clean == "" {
+		return ""
+	}
+	if eng == models.EngineBDS {
+		shortName := strings.TrimPrefix(clean, "#")
+		shortName = strings.TrimPrefix(shortName, "minecraft:")
+		if isStruct {
+			return "execute positioned 0 100 0 run locate structure " + shortName
+		}
+		return "execute positioned 0 100 0 run locate biome " + shortName
+	}
+	if isStruct {
+		return "locate structure " + clean
+	}
+	return "locate biome " + clean
+}
+
+// ParseLocateCoords parses X/Z coordinates from a Minecraft /locate console output line.
+func ParseLocateCoords(line string) (models.SpawnCoords, bool) {
+	m := locateResultRe.FindStringSubmatch(line)
+	if len(m) < 3 {
+		return models.SpawnCoords{}, false
+	}
+	x, errX := strconv.Atoi(m[1])
+	z, errZ := strconv.Atoi(m[2])
+	if errX != nil || errZ != nil {
+		return models.SpawnCoords{}, false
+	}
+	return models.SpawnCoords{X: x, Y: 100, Z: z}, true
+}
+
+func (m *Manager) runFirstBootSpawnPin(id string, proc *runningProc) {
+	if err := sleepOrCancel(context.Background(), proc.stopCh, spawnPinInitialDelay); err != nil {
+		return
+	}
+
+	inst, err := m.store.GetInstance(id)
+	if err != nil || inst.SpawnPinned {
+		return
+	}
+
+	var target *models.SpawnCoords
+	if locateCmd := BuildLocateCommand(inst.Engine, inst.SpawnBiome); locateCmd != "" {
+		locateCh := make(chan models.SpawnCoords, 1)
+		locateFailCh := make(chan struct{}, 1)
+
+		m.mu.Lock()
+		curProc, ok := m.procs[id]
+		if !ok || curProc != proc {
+			m.mu.Unlock()
+			return
+		}
+		proc.locateCh = locateCh
+		proc.locateFailCh = locateFailCh
+		m.mu.Unlock()
+
+		clearLocate := func() {
+			m.mu.Lock()
+			if proc.locateCh == locateCh {
+				proc.locateCh = nil
+			}
+			if proc.locateFailCh == locateFailCh {
+				proc.locateFailCh = nil
+			}
+			m.mu.Unlock()
+		}
+
+		if err := m.SendCommand(id, locateCmd); err == nil {
+			timer := time.NewTimer(spawnPinLocateTimeout)
+			select {
+			case <-proc.stopCh:
+				timer.Stop()
+				clearLocate()
+				return
+			case coords := <-locateCh:
+				timer.Stop()
+				c := coords
+				target = &c
+			case <-locateFailCh:
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		clearLocate()
+	}
+
+	if target == nil && inst.SpawnCoords != nil {
+		c := *inst.SpawnCoords
+		target = &c
+	}
+
+	latest, err := m.store.GetInstance(id)
+	if err != nil || latest.SpawnPinned {
+		return
+	}
+
+	if target != nil {
+		m.mu.Lock()
+		curProc, ok := m.procs[id]
+		m.mu.Unlock()
+		if !ok || curProc != proc {
+			return
+		}
+		_ = m.SendCommand(id, fmt.Sprintf("setworldspawn %d %d %d", target.X, target.Y, target.Z))
+		_ = m.SendCommand(id, BuildSpawnRadiusCommand(latest, 2))
+		latest.SpawnCoords = target
+		latest.SpawnPinned = true
+		_ = m.store.SaveInstance(latest)
+		m.appendConsole(id, "INFO", fmt.Sprintf(
+			Tr("[SekaiLab MC] İlk açılış spawn noktası (%d, %d, %d) olarak sabitlendi (yayılma yarıçapı=2).", "[SekaiLab MC] First-boot world spawn pinned to (%d, %d, %d) (spawn radius=2)."),
+			target.X, target.Y, target.Z,
+		))
+		return
+	}
+
+	latest.SpawnPinned = true
+	_ = m.store.SaveInstance(latest)
+	m.appendConsole(id, "WARN", Tr(
+		"[SekaiLab MC] Seçili biyom spawn koordinatı otomatik tespit edilemedi, varsayılan doğal spawn korundu.",
+		"[SekaiLab MC] Could not auto-detect target biome coordinates on first boot; keeping default world spawn.",
+	))
 }
 
 func firstNonEmpty(values ...string) string {
