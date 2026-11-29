@@ -398,10 +398,12 @@ export interface OnlineSkinItem {
   id: string;
   name: string;
   author?: string;
-  source: 'player' | 'crafty' | string;
+  source: 'skinmc' | 'ncs' | 'mcskins' | 'mskins' | 'mineskin' | 'crafty' | 'player' | string;
+  sourceLabel?: string;
   variant: 'classic' | 'slim' | string;
-  textureHash: string;
-  textureUrl: string;
+  textureHash?: string;
+  textureUrl?: string;
+  downloadUrl?: string;
   previewUrl: string;
   fallbackPreviewUrl: string;
   playersCount?: number;
@@ -410,6 +412,7 @@ export interface OnlineSkinItem {
 
 export interface OnlineSkinSearchResponse {
   query: string;
+  source?: string;
   page: number;
   hasMore: boolean;
   skins: OnlineSkinItem[];

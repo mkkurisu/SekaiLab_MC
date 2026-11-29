@@ -1448,12 +1448,12 @@ func (m *Manager) PerformLiveBackup(ctx context.Context, id string, isScheduled 
 
 	announce := inst.AutoBackup.AnnounceInGame || !isScheduled
 	if announce {
-		_ = m.SendCommand(id, "say "+Tr("[SekaiLab MC] Dünya 5 saniye içinde kaydedilecek...", "[SekaiLab MC] Saving world in 5 seconds..."))
+		_ = m.SendCommand(id, "say "+Tr("Kaydet 5 saniye içinde...", "Saving world in 5 seconds..."))
 		if err := sleepOrCancel(ctx, proc.stopCh, 2*autoBackupCountdownStep); err != nil {
 			return models.BackupInfo{}, err
 		}
 		for _, n := range []int{3, 2, 1} {
-			_ = m.SendCommand(id, fmt.Sprintf("say [SekaiLab MC] %d...", n))
+			_ = m.SendCommand(id, fmt.Sprintf("say %d...", n))
 			if err := sleepOrCancel(ctx, proc.stopCh, autoBackupCountdownStep); err != nil {
 				return models.BackupInfo{}, err
 			}
@@ -1480,7 +1480,7 @@ func (m *Manager) PerformLiveBackup(ctx context.Context, id string, isScheduled 
 	}
 
 	if announce {
-		_ = m.SendCommand(id, "say "+Tr("[SekaiLab MC] Sunucu kaydedildi ve yedeklendi!", "[SekaiLab MC] Server saved and backed up!"))
+		_ = m.SendCommand(id, "say "+Tr("Sunucu kaydedildi!", "Server saved!"))
 	}
 	return info, nil
 }

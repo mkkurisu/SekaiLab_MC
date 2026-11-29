@@ -93,19 +93,38 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
   const [installingPlugin, setInstallingPlugin] = useState(false);
   const [skinStatus, setSkinStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const GALLERY_SOURCES: { id: string; label: string }[] = [
+    { id: 'all', label: t.skinGallerySourceAll },
+    { id: 'skinmc', label: 'SkinMC' },
+    { id: 'ncs', label: 'NeedCoolerShoes' },
+    { id: 'mcskins', label: 'MCSkins.top' },
+    { id: 'mskins', label: 'MSkins' },
+    { id: 'mineskin', label: 'MineSkin' },
+    { id: 'crafty', label: 'Crafty.gg' },
+    { id: 'player', label: t.skinGallerySourcePlayer },
+  ];
+
   const GALLERY_TAGS = [
-    { q: '', isTrending: true, label: t.skinGalleryTrendingChip },
-    { q: 'anime', label: 'Anime' },
-    { q: 'knight', label: 'Knight' },
-    { q: 'girl', label: 'Girl' },
-    { q: 'boy', label: 'Boy' },
-    { q: 'samurai', label: 'Samurai' },
-    { q: 'cat', label: 'Cat' },
-    { q: 'gojo', label: 'Gojo' },
-    { q: 'steve', label: 'Steve' },
+    { q: '', label: t.skinGalleryCatTrending },
+    { q: 'girl', label: t.skinGalleryCatGirl },
+    { q: 'boy', label: t.skinGalleryCatBoy },
+    { q: 'anime', label: t.skinGalleryCatAnime },
+    { q: 'gojo', label: t.skinGalleryCatGojo },
+    { q: 'knight', label: t.skinGalleryCatKnight },
+    { q: 'samurai', label: t.skinGalleryCatSamurai },
+    { q: 'cute', label: t.skinGalleryCatCute },
+    { q: 'cat', label: t.skinGalleryCatCat },
+    { q: 'ninja', label: t.skinGalleryCatNinja },
+    { q: 'demon', label: t.skinGalleryCatDemon },
+    { q: 'hoodie', label: t.skinGalleryCatHoodie },
+    { q: 'pvp', label: t.skinGalleryCatPvP },
+    { q: 'aesthetic', label: t.skinGalleryCatAesthetic },
+    { q: 'steve', label: t.skinGalleryCatSteve },
   ];
   const [galleryQuery, setGalleryQuery] = useState('');
   const [activeGalleryQuery, setActiveGalleryQuery] = useState('');
+  const [gallerySource, setGallerySource] = useState('all');
+  const [galleryMode, setGalleryMode] = useState('');
   const [galleryPage, setGalleryPage] = useState(1);
   const [galleryHasMore, setGalleryHasMore] = useState(false);
   const [gallerySkins, setGallerySkins] = useState<OnlineSkinItem[]>([]);
@@ -128,23 +147,34 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
     }
   }, [server?.id]);
 
-  const fetchGallery = async (q: string, page: number, append: boolean) => {
+  const skinItemUniqueKey = (x: OnlineSkinItem) => x.textureHash || x.downloadUrl || x.id;
+
+  const fetchGallery = async (
+    q: string,
+    page: number,
+    append: boolean,
+    sourceOverride?: string,
+    modeOverride?: string,
+  ) => {
+    const src = sourceOverride ?? gallerySource;
+    const mode = modeOverride ?? galleryMode;
     setLoadingGallery(true);
     setGalleryErr('');
     try {
       const res = await apiFetch<OnlineSkinSearchResponse>(
-        `/api/skins/gallery?q=${encodeURIComponent(q)}&page=${page}`,
+        `/api/skins/gallery?q=${encodeURIComponent(q)}&page=${page}&source=${encodeURIComponent(src)}&mode=${encodeURIComponent(mode)}`,
       );
       setActiveGalleryQuery(q);
       setGalleryPage(res.page || page);
       setGalleryHasMore(Boolean(res.hasMore));
       setGallerySkins((prev) => {
         if (!append) return res.skins || [];
-        const seen = new Set(prev.map((x) => x.textureHash));
+        const seen = new Set(prev.map(skinItemUniqueKey));
         const merged = [...prev];
         for (const item of res.skins || []) {
-          if (!seen.has(item.textureHash)) {
-            seen.add(item.textureHash);
+          const k = skinItemUniqueKey(item);
+          if (!seen.has(k)) {
+            seen.add(k);
             merged.push(item);
           }
         }
@@ -161,7 +191,7 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
     if (!server || !skinsData?.supported) return;
     if (galleryLoadedServerId === server.id) return;
     setGalleryLoadedServerId(server.id);
-    void fetchGallery('', 1, false);
+    void fetchGallery('', 1, false, gallerySource, '');
   }, [server?.id, skinsData?.supported, galleryLoadedServerId]);
 
   const loadPacks = async () => {
@@ -250,7 +280,7 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
 
   const handleImportOnlineSkin = async (item: OnlineSkinItem) => {
     if (!server) return;
-    const key = item.id || item.textureHash;
+    const key = skinItemUniqueKey(item);
     setImportingSkinKey(key);
     setSkinStatus(null);
     try {
@@ -259,7 +289,8 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
         method: 'POST',
         body: JSON.stringify({
           name: chosenName,
-          textureHash: item.textureHash,
+          textureHash: item.textureHash || '',
+          downloadUrl: item.downloadUrl || '',
           variant: item.variant || skinVariant,
           playerName: skinsData?.mode === 'skinsrestorer' ? playerName.trim() : '',
         }),
@@ -355,6 +386,25 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
     return <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-400">{t.selectServerFirst}</div>;
   }
 
+  const sourceBadgeClass = (src: string) => {
+    switch (src) {
+      case 'player':
+        return 'bg-emerald-500/20 text-emerald-300';
+      case 'skinmc':
+        return 'bg-cyan-500/20 text-cyan-300';
+      case 'ncs':
+        return 'bg-amber-500/20 text-amber-300';
+      case 'mcskins':
+        return 'bg-sky-500/20 text-sky-300';
+      case 'mskins':
+        return 'bg-fuchsia-500/20 text-fuchsia-300';
+      case 'mineskin':
+        return 'bg-indigo-500/20 text-indigo-300';
+      default:
+        return 'bg-white/10 text-slate-300';
+    }
+  };
+
   const renderOnlineGalleryBlock = () => (
     <div className="mt-2 space-y-3 rounded-2xl border border-cyan-500/25 bg-slate-950/55 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -367,10 +417,37 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
         </div>
       </div>
 
+      {/* Site / Source Filter Tabs */}
+      <div className="flex flex-wrap gap-1.5">
+        {GALLERY_SOURCES.map((src) => {
+          const active = gallerySource === src.id;
+          return (
+            <button
+              key={src.id}
+              type="button"
+              onClick={() => {
+                const nextMode = src.id === 'player' ? '' : galleryMode;
+                setGallerySource(src.id);
+                if (nextMode !== galleryMode) setGalleryMode(nextMode);
+                void fetchGallery(galleryQuery.trim(), 1, false, src.id, nextMode);
+              }}
+              className={`rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition ${
+                active
+                  ? 'border-violet-400/70 bg-violet-500/25 text-violet-100'
+                  : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25 hover:bg-white/10'
+              }`}
+            >
+              {src.label}
+            </button>
+          );
+        })}
+      </div>
+
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void fetchGallery(galleryQuery.trim(), 1, false);
+          setGalleryMode('');
+          void fetchGallery(galleryQuery.trim(), 1, false, gallerySource, '');
         }}
         className="flex flex-wrap gap-2"
       >
@@ -393,6 +470,7 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
         </button>
       </form>
 
+      {/* Theme Category Chips (strictly themed, never triggers player IGN lookup) */}
       <div className="flex flex-wrap gap-1.5">
         {GALLERY_TAGS.map((tag) => {
           const active = activeGalleryQuery.toLowerCase() === tag.q.toLowerCase();
@@ -401,8 +479,12 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
               key={tag.q || '_trending'}
               type="button"
               onClick={() => {
+                const nextSrc = gallerySource === 'player' ? 'all' : gallerySource;
+                const nextMode = tag.q ? 'tag' : '';
+                if (nextSrc !== gallerySource) setGallerySource(nextSrc);
                 setGalleryQuery(tag.q);
-                void fetchGallery(tag.q, 1, false);
+                setGalleryMode(nextMode);
+                void fetchGallery(tag.q, 1, false, nextSrc, nextMode);
               }}
               className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
                 active
@@ -415,6 +497,8 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
           );
         })}
       </div>
+
+      <p className="text-[10px] text-slate-400">{t.skinGallerySourceHint}</p>
 
       {galleryErr && (
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
@@ -435,11 +519,11 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
         <>
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
             {gallerySkins.map((item) => {
-              const key = item.id || item.textureHash;
+              const key = skinItemUniqueKey(item);
               const isAdding = importingSkinKey === key;
               return (
                 <div
-                  key={`${item.source}-${item.textureHash}`}
+                  key={`${item.source}-${key}`}
                   className="flex flex-col justify-between gap-2 rounded-2xl border border-white/10 bg-slate-900/70 p-2.5 transition hover:border-cyan-400/35"
                 >
                   <div className="flex flex-col items-center">
@@ -457,14 +541,10 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                         {item.name}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
-                            item.source === 'player'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-cyan-500/15 text-cyan-300'
-                          }`}
-                        >
-                          {item.source === 'player' ? t.skinGalleryPlayerBadge : t.skinGalleryCommunityBadge}
+                        <span className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${sourceBadgeClass(item.source)}`}>
+                          {item.source === 'player'
+                            ? t.skinGalleryPlayerBadge
+                            : item.sourceLabel || t.skinGalleryCommunityBadge}
                         </span>
                         <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] uppercase text-violet-300">
                           {item.variant}

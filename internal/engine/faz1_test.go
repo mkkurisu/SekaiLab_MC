@@ -278,6 +278,14 @@ func TestPerformLiveBackupJavaAndBDS(t *testing.T) {
 	if len(jCmds) < 8 || !strings.HasPrefix(jCmds[0], "say ") || jCmds[4] != "save-off" || jCmds[5] != "save-all" || jCmds[6] != "save-on" || !strings.HasPrefix(jCmds[7], "say ") {
 		t.Fatalf("unexpected Java command sequence: %v", jCmds)
 	}
+	if jCmds[1] != "say 3..." || jCmds[2] != "say 2..." || jCmds[3] != "say 1..." {
+		t.Fatalf("expected clean countdown say messages without prefix, got %v", jCmds[1:4])
+	}
+	for _, idx := range []int{0, 1, 2, 3, 7} {
+		if strings.Contains(jCmds[idx], "[SekaiLab MC]") {
+			t.Fatalf("expected no [SekaiLab MC] prefix in in-game say command %d: %q", idx, jCmds[idx])
+		}
+	}
 
 	// 2. BDS with AnnounceInGame=false scheduled backup
 	bdsInst, err := mgr.CreateServer(models.ServerInstance{

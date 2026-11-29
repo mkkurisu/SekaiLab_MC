@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,19 +18,65 @@ import (
 )
 
 var (
-	craftyTrendingURL    = "https://api.crafty.gg/api/v2/skins/trending"
-	craftySearchURL      = "https://api.crafty.gg/api/v2/skins"
-	playerDBURL          = "https://playerdb.co/api/player/minecraft"
-	mojangProfileURL     = "https://api.mojang.com/users/profiles/minecraft"
-	mojangSessionURL     = "https://sessionserver.mojang.com/session/minecraft/profile"
-	mojangTextureBaseURL = "https://textures.minecraft.net/texture"
-	skinGalleryClient    = &http.Client{Timeout: 12 * time.Second}
+	skinMCBaseURL          = "https://skinmc.net"
+	needCoolerShoesBaseURL = "https://needcoolershoes.com"
+	mcSkinsTopBaseURL      = "https://mcskins.top"
+	mSkinsBaseURL          = "https://mskins.net"
+	mineSkinListURL        = "https://api.mineskin.org/v2/skins"
+	craftyTrendingURL      = "https://api.crafty.gg/api/v2/skins/trending"
+	craftySearchURL        = "https://api.crafty.gg/api/v2/skins"
+	playerDBURL            = "https://playerdb.co/api/player/minecraft"
+	mojangProfileURL       = "https://api.mojang.com/users/profiles/minecraft"
+	mojangSessionURL       = "https://sessionserver.mojang.com/session/minecraft/profile"
+	mojangTextureBaseURL   = "https://textures.minecraft.net/texture"
+	skinGalleryClient      = &http.Client{Timeout: 9 * time.Second}
 
 	textureHashRe       = regexp.MustCompile(`^[a-fA-F0-9]{16,128}$`)
 	minecraftUsernameRe = regexp.MustCompile(`^[A-Za-z0-9_]{3,16}$`)
+
+	skinMCAHrefRe        = regexp.MustCompile(`href="(?:https?://[^"/]+)?/skins/([a-f0-9\-]{36})"`)
+	ncsCardRe            = regexp.MustCompile(`(?s)<a[^>]*aria-label="([^"]+)"[^>]*href="/skins/(\d+)/~[^"]*"`)
+	ncsFallbackHrefRe    = regexp.MustCompile(`href="/skins/(\d+)/~([^"?#]+)"`)
+	mcSkinsTopCardRe     = regexp.MustCompile(`(?s)<a[^>]*href="/skin/([a-zA-Z0-9_\-]+)"[^>]*>\s*(<img[^>]+>)\s*</a>`)
+	mSkinsCardRe         = regexp.MustCompile(`(?s)<a[^>]*class="[^"]*skin_link[^"]*"[^>]*href="(?:https?://[^"/]+)?/en/skin/([A-Za-z0-9_\-]+)"[^>]*>(.*?)</a>`)
+	imgDataSrcAttrRe     = regexp.MustCompile(`data-src="([^"]+)"`)
+	imgSrcAttrRe         = regexp.MustCompile(`src="([^"]+)"`)
+	imgAltAttrRe         = regexp.MustCompile(`alt="([^"]*)"`)
+
+	skinMCPathRe  = regexp.MustCompile(`^/api/v1/renders/skins/[a-fA-F0-9\-]{36}/skin$`)
+	ncsPathRe     = regexp.MustCompile(`^/skins/[0-9]+/download$`)
+	mcSkinsPathRe = regexp.MustCompile(`^/assets/images/skin/[A-Za-z0-9_\-]+\.png$`)
+	mSkinsPathRe  = regexp.MustCompile(`^/en/skin/[A-Za-z0-9_\-]+/download$`)
+	mojangPathRe  = regexp.MustCompile(`^/texture/[a-fA-F0-9]{16,128}$`)
 )
 
-const skinGalleryUserAgent = "SekaiLabMC/1.0 (https://github.com/FutureGadgetLab/sekailab-mc)"
+const (
+	skinGalleryUserAgent = "SekaiLabMC/1.0 (https://github.com/FutureGadgetLab/sekailab-mc)"
+	skinBrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	perSiteTimeout       = 6 * time.Second
+)
+
+var genericSkinThemeWords = map[string]bool{
+	"girl": true, "boy": true, "anime": true, "knight": true, "samurai": true,
+	"cat": true, "dog": true, "cute": true, "ninja": true, "demon": true,
+	"pvp": true, "hoodie": true, "king": true, "queen": true, "princess": true,
+	"prince": true, "robot": true, "hacker": true, "maid": true, "fox": true,
+	"wolf": true, "angel": true, "vampire": true, "pirate": true, "astronaut": true,
+	"zombie": true, "creeper": true, "skeleton": true, "enderman": true, "aesthetic": true,
+	"dark": true, "pink": true, "blue": true, "red": true, "green": true,
+	"black": true, "white": true, "steve": true, "alex": true, "gojo": true,
+	"goku": true, "naruto": true, "luffy": true, "gamer": true, "emo": true,
+	"goth": true, "elf": true, "wizard": true, "dragon": true, "bear": true,
+	"panda": true, "bunny": true, "frog": true, "ghost": true, "clown": true,
+	"military": true, "soldier": true, "police": true, "hero": true, "villain": true,
+	"fire": true, "ice": true, "neon": true, "cyber": true, "cyberpunk": true,
+	"gothic": true, "kawaii": true, "pastel": true, "winter": true, "summer": true,
+	"christmas": true, "halloween": true, "rainbow": true, "galaxy": true, "space": true,
+}
+
+func isGenericSkinThemeWord(q string) bool {
+	return genericSkinThemeWords[strings.ToLower(strings.TrimSpace(q))]
+}
 
 // IsValidTextureHash verifies that a skin texture hash is a clean hexadecimal Mojang texture ID.
 func IsValidTextureHash(hash string) bool {
@@ -58,7 +105,7 @@ func ExtractTextureHash(texURL string) string {
 	return strings.ToLower(s)
 }
 
-func buildOnlineSkinItem(id, name, author, source, variant, hash string, playersCount, viewsCount int) models.OnlineSkinItem {
+func buildHashSkinItem(id, name, author, source, sourceLabel, variant, hash string, playersCount, viewsCount int) models.OnlineSkinItem {
 	cleanHash := strings.ToLower(strings.TrimSpace(hash))
 	short := cleanHash
 	if len(short) > 8 {
@@ -81,6 +128,7 @@ func buildOnlineSkinItem(id, name, author, source, variant, hash string, players
 		Name:               cleanName,
 		Author:             strings.TrimSpace(author),
 		Source:             source,
+		SourceLabel:        sourceLabel,
 		Variant:            v,
 		TextureHash:        cleanHash,
 		TextureURL:         "https://textures.minecraft.net/texture/" + cleanHash,
@@ -91,31 +139,410 @@ func buildOnlineSkinItem(id, name, author, source, variant, hash string, players
 	}
 }
 
-func getSkinGalleryJSON(ctx context.Context, rawURL string, out any) error {
+func httpGetBytes(ctx context.Context, rawURL, userAgent, accept string, maxBytes int64) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
-	req.Header.Set("User-Agent", skinGalleryUserAgent)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 
 	resp, err := skinGalleryClient.Do(req)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, body, nil
+}
+
+func getSkinGalleryJSON(ctx context.Context, rawURL string, out any) error {
+	status, body, err := httpGetBytes(ctx, rawURL, skinGalleryUserAgent, "application/json", 2<<20)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("HTTP %d", status)
 	}
 	return json.Unmarshal(body, out)
 }
 
-func fetchCraftySkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, int, error) {
+func fetchHTMLPage(ctx context.Context, rawURL string) (string, int, error) {
+	status, body, err := httpGetBytes(ctx, rawURL, skinBrowserUserAgent, "text/html,application/xhtml+xml,*/*", 2<<20)
+	if err != nil {
+		return "", status, err
+	}
+	return string(body), status, nil
+}
+
+func sanitizeTagSlug(query string) string {
+	s := strings.ToLower(strings.TrimSpace(query))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if (r == ' ' || r == '-' || r == '_') && !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func resolveRelativeURL(base, rel string) string {
+	r := strings.TrimSpace(rel)
+	if r == "" {
+		return ""
+	}
+	if strings.HasPrefix(r, "http://") || strings.HasPrefix(r, "https://") {
+		return r
+	}
+	if strings.HasPrefix(r, "//") {
+		return "https:" + r
+	}
+	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(r, "/")
+}
+
+// 1. SkinMC.net
+func fetchSkinMCSkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, bool, error) {
+	base := strings.TrimRight(skinMCBaseURL, "/")
+	var targetURL string
+	if query == "" {
+		targetURL = fmt.Sprintf("%s/skins?page=%d", base, page)
+	} else {
+		slug := sanitizeTagSlug(query)
+		if slug == "" {
+			return nil, false, nil
+		}
+		targetURL = fmt.Sprintf("%s/skins/tagged/%s?page=%d", base, url.PathEscape(slug), page)
+	}
+
+	pageHTML, status, err := fetchHTMLPage(ctx, targetURL)
+	if err != nil {
+		return nil, false, err
+	}
+	if status == http.StatusNotFound {
+		return nil, false, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, false, fmt.Errorf("SkinMC HTTP %d", status)
+	}
+
+	matches := skinMCAHrefRe.FindAllStringSubmatch(pageHTML, -1)
+	seen := make(map[string]bool, len(matches))
+	out := make([]models.OnlineSkinItem, 0, 24)
+	labelBase := SanitizeSkinName(query)
+	if query == "" {
+		labelBase = "skinmc"
+	}
+
+	for _, m := range matches {
+		uuid := strings.ToLower(m[1])
+		if seen[uuid] {
+			continue
+		}
+		seen[uuid] = true
+		short := uuid
+		if len(short) > 6 {
+			short = short[:6]
+		}
+		out = append(out, models.OnlineSkinItem{
+			ID:                 "skinmc:" + uuid,
+			Name:               fmt.Sprintf("%s_%s", labelBase, short),
+			Source:             "skinmc",
+			SourceLabel:        "SkinMC",
+			Variant:            "classic",
+			DownloadURL:        fmt.Sprintf("%s/api/v1/renders/skins/%s/skin", base, uuid),
+			PreviewURL:         fmt.Sprintf("%s/api/v1/renders/skins/%s/full", base, uuid),
+			FallbackPreviewURL: fmt.Sprintf("%s/api/v1/renders/skins/%s/head", base, uuid),
+		})
+		if len(out) >= 24 {
+			break
+		}
+	}
+	return out, len(out) >= 16, nil
+}
+
+// 2. NeedCoolerShoes.com
+func fetchNeedCoolerShoesSkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, bool, error) {
+	base := strings.TrimRight(needCoolerShoesBaseURL, "/")
+	pathPart := "/gallery/skins"
+	if page > 1 {
+		pathPart = fmt.Sprintf("/gallery/skins/%d", page)
+	}
+	targetURL := base + pathPart
+	if query != "" {
+		targetURL += "?search=" + url.QueryEscape(query)
+	}
+
+	pageHTML, status, err := fetchHTMLPage(ctx, targetURL)
+	if err != nil {
+		return nil, false, err
+	}
+	if status == http.StatusNotFound {
+		return nil, false, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, false, fmt.Errorf("NeedCoolerShoes HTTP %d", status)
+	}
+
+	seen := make(map[string]bool)
+	out := make([]models.OnlineSkinItem, 0, 24)
+
+	addNCS := func(id, title string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		cleanTitle := strings.TrimSpace(html.UnescapeString(title))
+		cleanTitle = strings.TrimPrefix(cleanTitle, "~")
+		cleanTitle = strings.ReplaceAll(cleanTitle, "-", " ")
+		if cleanTitle == "" {
+			cleanTitle = "ncs_" + id
+		}
+		out = append(out, models.OnlineSkinItem{
+			ID:                 "ncs:" + id,
+			Name:               cleanTitle,
+			Source:             "ncs",
+			SourceLabel:        "NeedCoolerShoes",
+			Variant:            "classic",
+			DownloadURL:        fmt.Sprintf("%s/skins/%s/download", base, id),
+			PreviewURL:         fmt.Sprintf("%s/skins/%s/social.png", base, id),
+			FallbackPreviewURL: fmt.Sprintf("%s/skins/%s/download", base, id),
+		})
+	}
+
+	for _, m := range ncsCardRe.FindAllStringSubmatch(pageHTML, -1) {
+		addNCS(m[2], m[1])
+		if len(out) >= 24 {
+			break
+		}
+	}
+	if len(out) < 24 {
+		for _, m := range ncsFallbackHrefRe.FindAllStringSubmatch(pageHTML, -1) {
+			addNCS(m[1], m[2])
+			if len(out) >= 24 {
+				break
+			}
+		}
+	}
+	hasMore := len(out) >= 12 || strings.Contains(pageHTML, fmt.Sprintf("/skins/%d?", page+1))
+	return out, hasMore, nil
+}
+
+// 3. MCSkins.top
+func fetchMCSkinsTopSkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, bool, error) {
+	base := strings.TrimRight(mcSkinsTopBaseURL, "/")
+	targetURL := base + "/"
+	if query != "" {
+		targetURL = fmt.Sprintf("%s/search?s=%s", base, url.QueryEscape(query))
+	}
+
+	pageHTML, status, err := fetchHTMLPage(ctx, targetURL)
+	if err != nil {
+		return nil, false, err
+	}
+	if status == http.StatusNotFound {
+		return nil, false, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, false, fmt.Errorf("MCSkins.top HTTP %d", status)
+	}
+
+	matches := mcSkinsTopCardRe.FindAllStringSubmatch(pageHTML, -1)
+	seen := make(map[string]bool, len(matches))
+	all := make([]models.OnlineSkinItem, 0, len(matches))
+
+	for _, m := range matches {
+		slug := strings.TrimSpace(m[1])
+		imgTag := m[2]
+		if slug == "" || seen[strings.ToLower(slug)] {
+			continue
+		}
+		imgRel := ""
+		if sm := imgSrcAttrRe.FindStringSubmatch(imgTag); len(sm) > 1 {
+			imgRel = strings.TrimSpace(sm[1])
+		}
+		if !strings.Contains(imgRel, "/assets/images/p/") {
+			continue
+		}
+		alt := ""
+		if am := imgAltAttrRe.FindStringSubmatch(imgTag); len(am) > 1 {
+			alt = strings.TrimSpace(html.UnescapeString(am[1]))
+		}
+		seen[strings.ToLower(slug)] = true
+		if alt == "" {
+			alt = slug
+		}
+		all = append(all, models.OnlineSkinItem{
+			ID:                 "mcskins:" + slug,
+			Name:               alt,
+			Source:             "mcskins",
+			SourceLabel:        "MCSkins.top",
+			Variant:            "classic",
+			DownloadURL:        fmt.Sprintf("%s/assets/images/skin/%s.png", base, slug),
+			PreviewURL:         resolveRelativeURL(base, imgRel),
+			FallbackPreviewURL: fmt.Sprintf("%s/assets/images/p/skin-%s-preview-mid.png", base, slug),
+		})
+	}
+
+	const pageSize = 12
+	start := (page - 1) * pageSize
+	if start >= len(all) {
+		return nil, false, nil
+	}
+	end := start + pageSize
+	hasMore := end < len(all)
+	if end > len(all) {
+		end = len(all)
+	}
+	return all[start:end], hasMore, nil
+}
+
+// 4. MSkins.net
+func fetchMSkinsNetSkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, bool, error) {
+	base := strings.TrimRight(mSkinsBaseURL, "/")
+	var targetURL string
+	if query == "" {
+		targetURL = fmt.Sprintf("%s/en/skins?page=%d", base, page)
+	} else {
+		targetURL = fmt.Sprintf("%s/en/search?q=%s&page=%d", base, url.QueryEscape(query), page)
+	}
+
+	pageHTML, status, err := fetchHTMLPage(ctx, targetURL)
+	if err != nil {
+		return nil, false, err
+	}
+	if status == http.StatusNotFound {
+		return nil, false, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, false, fmt.Errorf("MSkins HTTP %d", status)
+	}
+
+	matches := mSkinsCardRe.FindAllStringSubmatch(pageHTML, -1)
+	seen := make(map[string]bool, len(matches))
+	out := make([]models.OnlineSkinItem, 0, 24)
+
+	for _, m := range matches {
+		slug := strings.TrimSpace(m[1])
+		inner := m[2]
+		if slug == "" || seen[strings.ToLower(slug)] {
+			continue
+		}
+		seen[strings.ToLower(slug)] = true
+
+		imgPath := ""
+		if dm := imgDataSrcAttrRe.FindStringSubmatch(inner); len(dm) > 1 && !strings.Contains(dm[1], "blank.") {
+			imgPath = dm[1]
+		} else if sm := imgSrcAttrRe.FindStringSubmatch(inner); len(sm) > 1 && !strings.Contains(sm[1], "blank.") {
+			imgPath = sm[1]
+		}
+
+		dlURL := fmt.Sprintf("%s/en/skin/%s/download", base, slug)
+		previewURL := dlURL
+		if imgPath != "" {
+			previewURL = resolveRelativeURL(base, imgPath)
+		}
+
+		title := ""
+		if am := imgAltAttrRe.FindStringSubmatch(inner); len(am) > 1 {
+			title = strings.TrimSpace(html.UnescapeString(am[1]))
+			for _, prefix := range []string{"Minecraft skin ", "minecraft skin "} {
+				title = strings.TrimPrefix(title, prefix)
+			}
+			title = strings.TrimSpace(title)
+		}
+		if title == "" {
+			title = strings.SplitN(slug, "-", 2)[0]
+		}
+
+		out = append(out, models.OnlineSkinItem{
+			ID:                 "mskins:" + slug,
+			Name:               title,
+			Source:             "mskins",
+			SourceLabel:        "MSkins",
+			Variant:            "classic",
+			DownloadURL:        dlURL,
+			PreviewURL:         previewURL,
+			FallbackPreviewURL: dlURL,
+		})
+		if len(out) >= 24 {
+			break
+		}
+	}
+	return out, len(out) >= 12, nil
+}
+
+// 5. MineSkin v2 Gallery
+func fetchMineSkinGallerySkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, bool, error) {
+	if page > 1 {
+		return nil, false, nil
+	}
+	base := strings.TrimRight(mineSkinListURL, "/")
+	var targetURL string
+	if query == "" {
+		targetURL = base + "?size=16"
+	} else {
+		targetURL = fmt.Sprintf("%s?size=24&filter=%s", base, url.QueryEscape(query))
+	}
+
+	var parsed struct {
+		Success bool `json:"success"`
+		Skins   []struct {
+			UUID    string  `json:"uuid"`
+			ShortID string  `json:"shortId"`
+			Name    *string `json:"name"`
+			Texture string  `json:"texture"`
+		} `json:"skins"`
+	}
+	if err := getSkinGalleryJSON(ctx, targetURL, &parsed); err != nil {
+		return nil, false, err
+	}
+
+	qLower := strings.ToLower(strings.TrimSpace(query))
+	out := make([]models.OnlineSkinItem, 0, len(parsed.Skins))
+	for _, s := range parsed.Skins {
+		hash := ExtractTextureHash(s.Texture)
+		if hash == "" {
+			continue
+		}
+		name := ""
+		if s.Name != nil {
+			name = strings.TrimSpace(*s.Name)
+		}
+		// Ensure keyword searches strictly match skin titles (avoids unnamed/random false positives).
+		if qLower != "" {
+			if name == "" || !strings.Contains(strings.ToLower(name), qLower) {
+				continue
+			}
+		}
+		if name == "" {
+			short := hash
+			if len(short) > 8 {
+				short = short[:8]
+			}
+			name = "mineskin_" + short
+		}
+		id := s.UUID
+		if id == "" {
+			id = s.ShortID
+		}
+		out = append(out, buildHashSkinItem("mineskin:"+id, name, name, "mineskin", "MineSkin", "classic", hash, 0, 0))
+	}
+	return out, false, nil
+}
+
+// 6. Crafty.gg
+func fetchCraftySkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, bool, error) {
 	var targetURL string
 	if query == "" {
 		targetURL = fmt.Sprintf("%s?page=%d", strings.TrimRight(craftyTrendingURL, "/"), page)
@@ -138,7 +565,7 @@ func fetchCraftySkins(ctx context.Context, query string, page int) ([]models.Onl
 		} `json:"data"`
 	}
 	if err := getSkinGalleryJSON(ctx, targetURL, &parsed); err != nil {
-		return nil, 0, err
+		return nil, false, err
 	}
 
 	rawCount := len(parsed.Data)
@@ -159,20 +586,22 @@ func fetchCraftySkins(ctx context.Context, query string, page int) ([]models.Onl
 		if entry.Slim {
 			variant = "slim"
 		}
-		out = append(out, buildOnlineSkinItem(
+		out = append(out, buildHashSkinItem(
 			entry.ID,
 			author,
 			author,
 			"crafty",
+			"Crafty.gg",
 			variant,
 			hash,
 			entry.PlayersCount,
 			entry.ViewsLifetime,
 		))
 	}
-	return out, rawCount, nil
+	return out, rawCount >= 10, nil
 }
 
+// 7. PlayerDB + Mojang Player IGN lookup
 func fetchPlayerDBSkin(ctx context.Context, username string) (*models.OnlineSkinItem, error) {
 	targetURL := strings.TrimRight(playerDBURL, "/") + "/" + url.PathEscape(username)
 	var parsed struct {
@@ -220,7 +649,7 @@ func fetchPlayerDBSkin(ctx context.Context, username string) (*models.OnlineSkin
 	if displayName == "" {
 		displayName = username
 	}
-	item := buildOnlineSkinItem(p.ID, displayName, displayName, "player", variant, hash, 0, 0)
+	item := buildHashSkinItem(p.ID, displayName, displayName, "player", "Mojang", variant, hash, 0, 0)
 	return &item, nil
 }
 
@@ -269,7 +698,7 @@ func fetchMojangPlayerSkin(ctx context.Context, username string) (*models.Online
 	if displayName == "" {
 		displayName = username
 	}
-	item := buildOnlineSkinItem(prof.ID, displayName, displayName, "player", variant, hash, 0, 0)
+	item := buildHashSkinItem(prof.ID, displayName, displayName, "player", "Mojang", variant, hash, 0, 0)
 	return &item, nil
 }
 
@@ -281,81 +710,240 @@ func lookupPlayerSkin(ctx context.Context, username string) (*models.OnlineSkinI
 	return fetchMojangPlayerSkin(ctx, username)
 }
 
-// SearchOnlineSkins queries Crafty.gg trending/search plus exact Mojang/PlayerDB username lookup without API keys.
+func skinDedupeKey(item models.OnlineSkinItem) string {
+	if item.TextureHash != "" {
+		return "hash:" + strings.ToLower(item.TextureHash)
+	}
+	if item.DownloadURL != "" {
+		return "dl:" + strings.ToLower(item.DownloadURL)
+	}
+	return "id:" + item.ID
+}
+
+// SearchOnlineSkins searches all configured online skin providers with default options.
 func SearchOnlineSkins(ctx context.Context, query string, page int) (models.OnlineSkinSearchResponse, error) {
+	return SearchOnlineSkinsWithOptions(ctx, query, "all", "", page)
+}
+
+// SearchOnlineSkinsWithOptions queries one or all verified skin catalogs plus exact Mojang player lookup without API keys.
+func SearchOnlineSkinsWithOptions(ctx context.Context, query, source, mode string, page int) (models.OnlineSkinSearchResponse, error) {
 	cleanQuery := strings.TrimSpace(query)
+	cleanSource := strings.ToLower(strings.TrimSpace(source))
+	if cleanSource == "" {
+		cleanSource = "all"
+	}
+	cleanMode := strings.ToLower(strings.TrimSpace(mode))
 	if page < 1 {
 		page = 1
 	}
 
 	resp := models.OnlineSkinSearchResponse{
-		Query: cleanQuery,
-		Page:  page,
-		Skins: []models.OnlineSkinItem{},
+		Query:  cleanQuery,
+		Source: cleanSource,
+		Page:   page,
+		Skins:  []models.OnlineSkinItem{},
 	}
 
-	if cleanQuery == "" {
-		items, rawCount, err := fetchCraftySkins(ctx, "", page)
+	type providerFn func(context.Context, string, int) ([]models.OnlineSkinItem, bool, error)
+	providersByID := map[string]providerFn{
+		"skinmc":   fetchSkinMCSkins,
+		"ncs":      fetchNeedCoolerShoesSkins,
+		"mcskins":  fetchMCSkinsTopSkins,
+		"mskins":   fetchMSkinsNetSkins,
+		"mineskin": fetchMineSkinGallerySkins,
+		"crafty":   fetchCraftySkins,
+	}
+
+	if cleanSource == "player" {
+		if cleanQuery == "" {
+			return resp, nil
+		}
+		if !minecraftUsernameRe.MatchString(cleanQuery) {
+			return resp, fmt.Errorf("%s", engine.Tr("oyuncu araması için geçerli bir Minecraft kullanıcı adı girin (3-16 karakter)", "enter a valid Minecraft username (3-16 characters)"))
+		}
+		pCtx, cancel := context.WithTimeout(ctx, perSiteTimeout)
+		defer cancel()
+		item, err := lookupPlayerSkin(pCtx, cleanQuery)
 		if err != nil {
-			return resp, fmt.Errorf(engine.Tr("çevrimiçi skin galerisi yüklenemedi: %w", "failed to load online skin gallery: %w"), err)
+			return resp, fmt.Errorf(engine.Tr("oyuncu skini bulunamadı: %w", "player skin not found: %w"), err)
 		}
-		seen := make(map[string]bool, len(items))
-		for _, item := range items {
-			if seen[item.TextureHash] {
-				continue
-			}
-			seen[item.TextureHash] = true
-			resp.Skins = append(resp.Skins, item)
+		if item != nil {
+			resp.Skins = append(resp.Skins, *item)
 		}
-		resp.HasMore = rawCount >= 10
 		return resp, nil
 	}
 
-	var (
-		wg          sync.WaitGroup
-		craftyItems []models.OnlineSkinItem
-		rawCount    int
-		craftyErr   error
+	if cleanSource != "all" {
+		fn, ok := providersByID[cleanSource]
+		if !ok {
+			return resp, fmt.Errorf(engine.Tr("bilinmeyen skin kaynağı: %s", "unknown skin source: %s"), cleanSource)
+		}
+		sCtx, cancel := context.WithTimeout(ctx, perSiteTimeout)
+		defer cancel()
+		items, hasMore, err := fn(sCtx, cleanQuery, page)
+		if err != nil {
+			return resp, fmt.Errorf(engine.Tr("skin galerisi yüklenemedi: %w", "failed to load skin gallery: %w"), err)
+		}
+		resp.Skins = append(resp.Skins, items...)
+		resp.HasMore = hasMore
+		return resp, nil
+	}
 
-		playerItem *models.OnlineSkinItem
-		playerErr  error
-	)
+	// "all" federated mode
+	var activeOrder []string
+	if cleanQuery == "" {
+		activeOrder = []string{"skinmc", "ncs", "crafty", "mcskins", "mskins", "mineskin"}
+	} else {
+		activeOrder = []string{"skinmc", "ncs", "mcskins", "mskins", "mineskin"}
+	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		craftyItems, rawCount, craftyErr = fetchCraftySkins(ctx, cleanQuery, page)
-	}()
+	type provResult struct {
+		items   []models.OnlineSkinItem
+		hasMore bool
+		err     error
+	}
+	results := make([]provResult, len(activeOrder))
+	var wg sync.WaitGroup
 
-	isPlayerLookup := page == 1 && minecraftUsernameRe.MatchString(cleanQuery)
-	if isPlayerLookup {
+	for i, key := range activeOrder {
+		fn := providersByID[key]
+		idx := i
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			playerItem, playerErr = lookupPlayerSkin(ctx, cleanQuery)
+			pCtx, cancel := context.WithTimeout(ctx, perSiteTimeout)
+			defer cancel()
+			items, hasMore, err := fn(pCtx, cleanQuery, page)
+			results[idx] = provResult{items: items, hasMore: hasMore, err: err}
+		}()
+	}
+
+	var playerItem *models.OnlineSkinItem
+	var playerErr error
+	includePlayer := cleanQuery != "" &&
+		cleanMode != "tag" &&
+		page == 1 &&
+		minecraftUsernameRe.MatchString(cleanQuery) &&
+		!isGenericSkinThemeWord(cleanQuery)
+
+	if includePlayer {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, perSiteTimeout)
+			defer cancel()
+			playerItem, playerErr = lookupPlayerSkin(pCtx, cleanQuery)
 		}()
 	}
 
 	wg.Wait()
 
-	seen := make(map[string]bool, len(craftyItems)+1)
-	if playerItem != nil && playerItem.TextureHash != "" {
-		seen[playerItem.TextureHash] = true
+	seen := make(map[string]bool, 64)
+	if playerItem != nil {
+		seen[skinDedupeKey(*playerItem)] = true
 		resp.Skins = append(resp.Skins, *playerItem)
 	}
-	for _, item := range craftyItems {
-		if seen[item.TextureHash] {
-			continue
-		}
-		seen[item.TextureHash] = true
-		resp.Skins = append(resp.Skins, item)
-	}
-	resp.HasMore = rawCount >= 10
 
-	if len(resp.Skins) == 0 && craftyErr != nil && (!isPlayerLookup || playerErr != nil) {
-		return resp, fmt.Errorf(engine.Tr("çevrimiçi skin araması başarısız: %w", "online skin search failed: %w"), craftyErr)
+	// Interleave results round-robin across providers so every site gets balanced visibility.
+	anyMore := false
+	allErrored := !includePlayer || playerErr != nil
+	maxLen := 0
+	for _, r := range results {
+		if r.err == nil {
+			allErrored = false
+		}
+		if r.hasMore {
+			anyMore = true
+		}
+		if len(r.items) > maxLen {
+			maxLen = len(r.items)
+		}
+	}
+
+	for pos := 0; pos < maxLen; pos++ {
+		for _, r := range results {
+			if pos >= len(r.items) {
+				continue
+			}
+			item := r.items[pos]
+			k := skinDedupeKey(item)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			resp.Skins = append(resp.Skins, item)
+		}
+	}
+	resp.HasMore = anyMore
+
+	if len(resp.Skins) == 0 && allErrored {
+		var firstErr error
+		for _, r := range results {
+			if r.err != nil {
+				firstErr = r.err
+				break
+			}
+		}
+		if firstErr == nil {
+			firstErr = playerErr
+		}
+		return resp, fmt.Errorf(engine.Tr("çevrimiçi skin araması başarısız: %v", "online skin search failed: %v"), firstErr)
 	}
 	return resp, nil
+}
+
+func isAllowedLocalTestURL(u *url.URL, rawBase string) bool {
+	if u.Host == "" {
+		return false
+	}
+	baseParsed, err := url.Parse(strings.TrimSpace(rawBase))
+	if err != nil || baseParsed.Host == "" {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, baseParsed.Host) &&
+		(strings.HasPrefix(u.Host, "127.0.0.1:") || strings.HasPrefix(u.Host, "localhost:") || strings.HasPrefix(u.Host, "[::1]:"))
+}
+
+func validateAllowedSkinDownloadURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return fmt.Errorf("%s", engine.Tr("geçersiz skin indirme bağlantısı", "invalid skin download URL"))
+	}
+	host := strings.ToLower(u.Hostname())
+	p := u.Path
+
+	var allowedHost bool
+	var isLocalTest bool
+	switch {
+	case host == "skinmc.net" && skinMCPathRe.MatchString(p):
+		allowedHost = true
+	case isAllowedLocalTestURL(u, skinMCBaseURL) && skinMCPathRe.MatchString(p):
+		allowedHost, isLocalTest = true, true
+	case host == "needcoolershoes.com" && ncsPathRe.MatchString(p):
+		allowedHost = true
+	case isAllowedLocalTestURL(u, needCoolerShoesBaseURL) && ncsPathRe.MatchString(p):
+		allowedHost, isLocalTest = true, true
+	case host == "mcskins.top" && mcSkinsPathRe.MatchString(p):
+		allowedHost = true
+	case isAllowedLocalTestURL(u, mcSkinsTopBaseURL) && mcSkinsPathRe.MatchString(p):
+		allowedHost, isLocalTest = true, true
+	case host == "mskins.net" && mSkinsPathRe.MatchString(p):
+		allowedHost = true
+	case isAllowedLocalTestURL(u, mSkinsBaseURL) && mSkinsPathRe.MatchString(p):
+		allowedHost, isLocalTest = true, true
+	case host == "textures.minecraft.net" && mojangPathRe.MatchString(p):
+		allowedHost = true
+	case isAllowedLocalTestURL(u, mojangTextureBaseURL) && mojangPathRe.MatchString(p):
+		allowedHost, isLocalTest = true, true
+	}
+
+	if !allowedHost {
+		return fmt.Errorf("%s", engine.Tr("izin verilmeyen skin indirme kaynağı", "disallowed skin download host or path"))
+	}
+	if u.Scheme != "https" && !isLocalTest {
+		return fmt.Errorf("%s", engine.Tr("yalnızca HTTPS skin indirmelerine izin verilir", "only HTTPS skin downloads are permitted"))
+	}
+	return nil
 }
 
 // DownloadMojangTexturePNG securely downloads raw skin PNG bytes from Mojang's official texture host using a validated hex hash.
@@ -364,13 +952,31 @@ func DownloadMojangTexturePNG(ctx context.Context, textureHash string) ([]byte, 
 	if cleanHash == "" {
 		return nil, fmt.Errorf("%s", engine.Tr("geçersiz skin doku hash değeri", "invalid skin texture hash"))
 	}
-
 	targetURL := strings.TrimRight(mojangTextureBaseURL, "/") + "/" + cleanHash
+	return downloadSkinPNGFromValidatedURL(ctx, targetURL)
+}
+
+// DownloadOnlineSkinPNG downloads skin PNG bytes from either a Mojang texture hash or a strictly allowlisted skin catalog URL.
+func DownloadOnlineSkinPNG(ctx context.Context, textureHash, downloadURL string) ([]byte, error) {
+	if cleanHash := ExtractTextureHash(textureHash); cleanHash != "" {
+		return DownloadMojangTexturePNG(ctx, cleanHash)
+	}
+	cleanURL := strings.TrimSpace(downloadURL)
+	if cleanURL == "" {
+		return nil, fmt.Errorf("%s", engine.Tr("geçersiz skin doku hash değeri veya indirme bağlantısı", "missing skin texture hash and download URL"))
+	}
+	if err := validateAllowedSkinDownloadURL(cleanURL); err != nil {
+		return nil, err
+	}
+	return downloadSkinPNGFromValidatedURL(ctx, cleanURL)
+}
+
+func downloadSkinPNGFromValidatedURL(ctx context.Context, targetURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", skinGalleryUserAgent)
+	req.Header.Set("User-Agent", skinBrowserUserAgent)
 
 	resp, err := skinGalleryClient.Do(req)
 	if err != nil {

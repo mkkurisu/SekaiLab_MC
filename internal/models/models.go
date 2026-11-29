@@ -431,10 +431,12 @@ type OnlineSkinItem struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
 	Author             string `json:"author,omitempty"`
-	Source             string `json:"source"` // "player" or "crafty"
+	Source             string `json:"source"` // "skinmc", "ncs", "mcskins", "mskins", "mineskin", "crafty", "player"
+	SourceLabel        string `json:"sourceLabel,omitempty"`
 	Variant            string `json:"variant"` // "classic" or "slim"
-	TextureHash        string `json:"textureHash"`
-	TextureURL         string `json:"textureUrl"`
+	TextureHash        string `json:"textureHash,omitempty"`
+	TextureURL         string `json:"textureUrl,omitempty"`
+	DownloadURL        string `json:"downloadUrl,omitempty"`
 	PreviewURL         string `json:"previewUrl"`
 	FallbackPreviewURL string `json:"fallbackPreviewUrl"`
 	PlayersCount       int    `json:"playersCount,omitempty"`
@@ -443,6 +445,7 @@ type OnlineSkinItem struct {
 
 type OnlineSkinSearchResponse struct {
 	Query   string           `json:"query"`
+	Source  string           `json:"source,omitempty"`
 	Page    int              `json:"page"`
 	HasMore bool             `json:"hasMore"`
 	Skins   []OnlineSkinItem `json:"skins"`

@@ -1640,11 +1640,13 @@ func (s *Server) handleUploadCustomPNGSkin(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleSearchOnlineSkins(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
 	page, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("page")))
 	if page < 1 {
 		page = 1
 	}
-	res, err := addons.SearchOnlineSkins(r.Context(), q, page)
+	res, err := addons.SearchOnlineSkinsWithOptions(r.Context(), q, source, mode, page)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -1662,6 +1664,7 @@ func (s *Server) handleImportOnlineSkin(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Name        string `json:"name"`
 		TextureHash string `json:"textureHash"`
+		DownloadURL string `json:"downloadUrl"`
 		Variant     string `json:"variant"`
 		PlayerName  string `json:"playerName"`
 	}
@@ -1669,10 +1672,11 @@ func (s *Server) handleImportOnlineSkin(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rawBytes, err := addons.DownloadMojangTexturePNG(r.Context(), body.TextureHash)
+	rawBytes, err := addons.DownloadOnlineSkinPNG(r.Context(), body.TextureHash, body.DownloadURL)
 	if err != nil {
 		status := http.StatusBadGateway
-		if addons.ExtractTextureHash(body.TextureHash) == "" {
+		msgLower := strings.ToLower(err.Error())
+		if addons.ExtractTextureHash(body.TextureHash) == "" && (strings.Contains(msgLower, "geçersiz") || strings.Contains(msgLower, "izin verilmeyen") || strings.Contains(msgLower, "disallowed") || strings.Contains(msgLower, "invalid") || strings.Contains(msgLower, "missing") || strings.Contains(msgLower, "https")) {
 			status = http.StatusBadRequest
 		}
 		writeError(w, status, err.Error())
