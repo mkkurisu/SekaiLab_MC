@@ -169,5 +169,10 @@
           '';
         };
       });
+
+      overlays.default = final: prev: {
+        sekailab-mc = self.packages.${prev.stdenv.hostPlatform.system}.sekailab-mc;
+        sekailab-daemon = self.packages.${prev.stdenv.hostPlatform.system}.sekailab-daemon;
+      };
     };
 }
