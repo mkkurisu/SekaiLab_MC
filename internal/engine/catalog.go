@@ -928,8 +928,12 @@ func installCrossPlayPlugins(ctx context.Context, inst models.ServerInstance, pr
 		if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
 			bedrockPort := inst.CrossPlay.BedrockPort
 			if bedrockPort <= 0 {
+				bedrockPort = inst.BedrockPort
+			}
+			if bedrockPort <= 0 {
 				bedrockPort = 19132
 			}
+			webrtcPort := geyserWebrtcPort(inst)
 			authType := "online"
 			if inst.CrossPlay.Floodgate {
 				authType = "floodgate"
@@ -939,6 +943,8 @@ func installCrossPlayPlugins(ctx context.Context, inst models.ServerInstance, pr
 			yml := fmt.Sprintf(`bedrock:
   address: 0.0.0.0
   port: %d
+  webrtc-port: %d
+  transport: both
   clone-remote-port: false
   motd1: "%s"
   motd2: "SekaiLab MC Cross-Play"
@@ -948,7 +954,7 @@ remote:
   auth-type: %s
 floodgate-key-file: key.pem
 enable-custom-content: true
-`, bedrockPort, inst.Name, inst.JavaPort, authType)
+`, bedrockPort, webrtcPort, inst.Name, inst.JavaPort, authType)
 			_ = os.WriteFile(cfgPath, []byte(yml), 0o644)
 		}
 	}

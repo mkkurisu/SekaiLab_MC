@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, Download, Search, Send, Terminal, Trash2 } from 'lucide-react';
-import { buildWsUrl } from '../lib/api';
+import { ArrowDown, Check, Copy, Download, Search, Send, Terminal, Trash2 } from 'lucide-react';
+import { buildWsUrl, copyTextSafe, getAndroidBridge } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
 import { ConsoleLine, ServerInstance } from '../types';
 
@@ -117,6 +117,7 @@ export const ConsolePage: React.FC<Props> = ({ server, lang }) => {
   const [connected, setConnected] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState(-1);
+  const [copiedLog, setCopiedLog] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -217,15 +218,34 @@ export const ConsolePage: React.FC<Props> = ({ server, lang }) => {
     }
   };
 
-  const downloadLog = () => {
-    const content = lines
-      .map((l) => `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level}] ${localizeConsoleLine(l.text, lang)}`)
+  const formatLogContent = () =>
+    lines
+      .map((l) => `[${new Date(l.timestamp).toLocaleTimeString([], { hour12: false })}] [${l.level}] ${localizeConsoleLine(l.text, lang)}`)
       .join('\n');
+
+  const copyAllLogs = async () => {
+    const content = formatLogContent();
+    if (!content) return;
+    const ok = await copyTextSafe(content);
+    if (ok) {
+      setCopiedLog(true);
+      setTimeout(() => setCopiedLog(false), 1800);
+    }
+  };
+
+  const downloadLog = () => {
+    const content = formatLogContent();
+    const rawName = `${server?.name || 'server'}-console.log`;
+    const filename = rawName.replace(/[\\/:*?"<>|\r\n]+/g, '_');
+    const bridge = getAndroidBridge();
+    if (bridge?.saveTextFile && bridge.saveTextFile(filename, content)) {
+      return;
+    }
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const objectUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = objectUrl;
-    a.download = `${server?.name || 'server'}-console.log`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
@@ -289,6 +309,13 @@ export const ConsolePage: React.FC<Props> = ({ server, lang }) => {
             title={t.autoScrollTitle}
           >
             <ArrowDown className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => void copyAllLogs()}
+            className={`rounded-xl border p-1.5 transition ${copiedLog ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-white/10 text-slate-400 hover:text-white'}`}
+            title={copiedLog ? t.copiedLogTitle : t.copyLogTitle}
+          >
+            {copiedLog ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           </button>
           <button onClick={downloadLog} className="rounded-xl border border-white/10 p-1.5 text-slate-400 hover:text-white" title={t.downloadLogTitle}>
             <Download className="h-3.5 w-3.5" />

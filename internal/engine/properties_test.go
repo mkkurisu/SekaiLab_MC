@@ -371,3 +371,56 @@ func TestApplyInitialServerPropertiesWithSeed(t *testing.T) {
 		t.Fatalf("unexpected PNX initial properties: %+v", pProps)
 	}
 }
+
+func TestSyncGeyserTransport(t *testing.T) {
+	srvDir := t.TempDir()
+	geyserCfgPath := filepath.Join(srvDir, "plugins", "Geyser-Spigot", "config.yml")
+	if err := os.MkdirAll(filepath.Dir(geyserCfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v12Cfg := `config-version: 12
+bedrock:
+  address: 0.0.0.0
+  port: 19132
+  webrtc-port: 0
+  transport: nethernet
+  clone-remote-port: false
+java:
+  address: 127.0.0.1
+  port: 25565
+  auth-type: online
+`
+	if err := os.WriteFile(geyserCfgPath, []byte(v12Cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inst := models.ServerInstance{
+		ID:       "srv-geyser-v12",
+		Engine:   models.EnginePaper,
+		JavaPort: 25565,
+		Path:     srvDir,
+		CrossPlay: models.CrossPlayConfig{
+			Enabled:     true,
+			BedrockPort: 19132,
+			Floodgate:   true,
+		},
+	}
+	if err := SyncServerSettings(inst); err != nil {
+		t.Fatalf("SyncServerSettings failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(geyserCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := string(raw)
+	if !strings.Contains(updated, "transport: both") {
+		t.Fatalf("expected transport: both in Geyser config, got:\n%s", updated)
+	}
+	if !strings.Contains(updated, "webrtc-port: 19133") {
+		t.Fatalf("expected webrtc-port: 19133 in Geyser config, got:\n%s", updated)
+	}
+	if !strings.Contains(updated, "auth-type: floodgate") {
+		t.Fatalf("expected auth-type: floodgate in Geyser config, got:\n%s", updated)
+	}
+}

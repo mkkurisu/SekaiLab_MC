@@ -36,6 +36,7 @@ class ServerForegroundService : Service() {
     private var daemonProcess: Process? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -242,6 +243,12 @@ class ServerForegroundService : Service() {
                         setReferenceCounted(false)
                         acquire()
                     }
+                    if (multicastLock?.isHeld != true) {
+                        multicastLock = wm.createMulticastLock("SekaiLabMC::ServerMulticastLock").apply {
+                            setReferenceCounted(false)
+                            acquire()
+                        }
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -264,6 +271,14 @@ class ServerForegroundService : Service() {
         } catch (_: Exception) {
         }
         wifiLock = null
+
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+        multicastLock = null
     }
 
     private fun createNotificationChannel() {

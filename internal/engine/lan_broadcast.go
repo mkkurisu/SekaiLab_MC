@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/net/ipv4"
 )
 
 const (
@@ -78,15 +80,58 @@ func RunJavaLANBroadcaster(ctx context.Context, motd string, port int, shouldSen
 
 	mcastDst := &net.UDPAddr{IP: net.IPv4(224, 0, 2, 60), Port: 4445}
 	var conns []*net.UDPConn
+	boundIPs := make(map[string]bool)
+
+	if ifaces, err := net.Interfaces(); err == nil {
+		for i := range ifaces {
+			iface := ifaces[i]
+			if (iface.Flags&net.FlagUp) == 0 || (iface.Flags&net.FlagMulticast) == 0 || (iface.Flags&net.FlagLoopback) != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, addr := range addrs {
+				ipNet, ok := addr.(*net.IPNet)
+				if !ok || ipNet.IP == nil {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsMulticast() || ip4.IsUnspecified() {
+					continue
+				}
+				key := ip4.String()
+				if boundIPs[key] {
+					continue
+				}
+				if c, lErr := net.ListenUDP("udp4", &net.UDPAddr{IP: ip4, Port: 0}); lErr == nil {
+					pc := ipv4.NewPacketConn(c)
+					_ = pc.SetMulticastInterface(&iface)
+					_ = pc.SetMulticastTTL(2)
+					_ = pc.SetMulticastLoopback(true)
+					conns = append(conns, c)
+					defer c.Close()
+					boundIPs[key] = true
+				}
+			}
+		}
+	}
+
 	if defConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0}); err == nil {
+		pc := ipv4.NewPacketConn(defConn)
+		_ = pc.SetMulticastTTL(2)
+		_ = pc.SetMulticastLoopback(true)
 		conns = append(conns, defConn)
 		defer defConn.Close()
 	}
 
 	primaryIP := detectPrimaryOutboundIPv4()
-	mcastIP := detectMulticastRouteIPv4()
-	if primaryIP != nil && !primaryIP.IsLoopback() && (mcastIP == nil || !primaryIP.Equal(mcastIP)) {
+	if primaryIP != nil && !primaryIP.IsLoopback() && !boundIPs[primaryIP.String()] {
 		if lanConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: primaryIP, Port: 0}); err == nil {
+			pc := ipv4.NewPacketConn(lanConn)
+			_ = pc.SetMulticastTTL(2)
+			_ = pc.SetMulticastLoopback(true)
 			conns = append(conns, lanConn)
 			defer lanConn.Close()
 		}

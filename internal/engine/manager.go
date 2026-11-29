@@ -532,6 +532,7 @@ func (m *Manager) buildStartCommand(inst models.ServerInstance) (*exec.Cmd, erro
 	}
 
 	args := buildJVMArgs(inst.MemoryMB, inst.JVMPreset, javaInfo.Major, inst.Engine)
+	args = append(args, buildServerExtraJVMArgs(inst, m.store.DataDir())...)
 
 	if inst.Engine == models.EngineNeoForge {
 		argsFile := findNeoForgeArgsFile(inst.Path)
@@ -638,6 +639,82 @@ func buildJVMArgs(memoryMB int, preset models.JVMPreset, javaMajor int, eng mode
 	default:
 		return base
 	}
+}
+
+func geyserWebrtcPort(inst models.ServerInstance) int {
+	bp := inst.CrossPlay.BedrockPort
+	if bp <= 0 {
+		bp = inst.BedrockPort
+	}
+	if bp <= 0 {
+		bp = 19132
+	}
+	wp := bp + 1
+	if wp == inst.JavaPort {
+		wp++
+	}
+	if wp > 65535 {
+		wp = 19133
+		if wp == inst.JavaPort || wp == bp {
+			wp = 19134
+		}
+	}
+	return wp
+}
+
+func resolveWritableTmpDir(dataDir string) string {
+	candidates := make([]string, 0, 2)
+	if DetectPlatformMode() == "android" {
+		if envTmp := strings.TrimSpace(os.Getenv("TMPDIR")); envTmp != "" {
+			cleanSlash := filepath.ToSlash(filepath.Clean(envTmp))
+			if cleanSlash != "/tmp" && !strings.HasPrefix(cleanSlash, "/tmp/") {
+				candidates = append(candidates, envTmp)
+			}
+		}
+	} else {
+		if sysTmp := strings.TrimSpace(os.TempDir()); sysTmp != "" {
+			candidates = append(candidates, sysTmp)
+		}
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		candidates = append(candidates, filepath.Join(dataDir, "tmp"))
+	}
+	for _, dir := range candidates {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			continue
+		}
+		if probe, pErr := os.CreateTemp(dir, ".writecheck-*"); pErr == nil {
+			name := probe.Name()
+			_ = probe.Close()
+			_ = os.Remove(name)
+			return dir
+		}
+	}
+	return ""
+}
+
+func buildServerExtraJVMArgs(inst models.ServerInstance, dataDir string) []string {
+	var extra []string
+	if tmpDir := resolveWritableTmpDir(dataDir); tmpDir != "" {
+		extra = append(extra,
+			"-Djava.io.tmpdir="+tmpDir,
+			"-Djna.tmpdir="+tmpDir,
+			"-Dio.netty.native.workdir="+tmpDir,
+		)
+	}
+	if DetectPlatformMode() == "android" {
+		extra = append(extra, "-Dio.netty.transport.noNative=true")
+	}
+	if inst.CrossPlay.Enabled &&
+		inst.Engine != models.EngineBDS &&
+		inst.Engine != models.EnginePowerNukkitX &&
+		inst.Engine != models.EngineVanilla {
+		extra = append(extra,
+			"-DgeyserTransport=both",
+			fmt.Sprintf("-DgeyserWebrtcPort=%d", geyserWebrtcPort(inst)),
+		)
+	}
+	return extra
 }
 
 func extractCrashSummary(cs *consoleState) string {

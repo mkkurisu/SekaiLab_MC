@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FutureGadgetLab/sekailab-mc/internal/models"
 )
@@ -237,5 +239,69 @@ func TestSanitizeConsoleLineAndLanguageToggle(t *testing.T) {
 	SetLanguage("tr")
 	if IsEnglish() || Tr("Türkçe", "English") != "Türkçe" {
 		t.Fatalf("expected Turkish mode active")
+	}
+}
+
+func TestBuildServerExtraJVMArgsAndroidAndGeyser(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("SEKAILAB_PLATFORM", "android")
+	t.Setenv("TMPDIR", "/tmp")
+
+	inst := models.ServerInstance{
+		Engine:   models.EnginePaper,
+		JavaPort: 25565,
+		CrossPlay: models.CrossPlayConfig{
+			Enabled:     true,
+			BedrockPort: 19132,
+		},
+	}
+	extra := strings.Join(buildServerExtraJVMArgs(inst, dataDir), " ")
+	wantTmp := filepath.Join(dataDir, "tmp")
+	for _, want := range []string{
+		"-Djava.io.tmpdir=" + wantTmp,
+		"-Djna.tmpdir=" + wantTmp,
+		"-Dio.netty.native.workdir=" + wantTmp,
+		"-Dio.netty.transport.noNative=true",
+		"-DgeyserTransport=both",
+		"-DgeyserWebrtcPort=19133",
+	} {
+		if !strings.Contains(extra, want) {
+			t.Fatalf("expected extra JVM args to contain %q, got %s", want, extra)
+		}
+	}
+	if strings.Contains(extra, "=-/tmp") || strings.Contains(extra, "=/tmp") {
+		t.Fatalf("did not expect read-only /tmp in Android JVM args: %s", extra)
+	}
+
+	// Verify WebRTC port avoids colliding with JavaPort when JavaPort == BedrockPort+1
+	colliding := inst
+	colliding.JavaPort = 19133
+	collidingExtra := strings.Join(buildServerExtraJVMArgs(colliding, dataDir), " ")
+	if !strings.Contains(collidingExtra, "-DgeyserWebrtcPort=19134") {
+		t.Fatalf("expected collision-avoided WebRTC port 19134, got %s", collidingExtra)
+	}
+}
+
+func TestRunJavaLANBroadcasterLoopback(t *testing.T) {
+	pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP failed: %v", err)
+	}
+	defer pc.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go RunJavaLANBroadcaster(ctx, "SekaiLab Android", 25565, nil, pc.LocalAddr().String())
+
+	_ = pc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 512)
+	n, _, err := pc.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatalf("ReadFromUDP failed: %v", err)
+	}
+	got := string(buf[:n])
+	want := "[MOTD]SekaiLab Android[/MOTD][AD]25565[/AD]"
+	if got != want {
+		t.Fatalf("expected LAN packet %q, got %q", want, got)
 	}
 }

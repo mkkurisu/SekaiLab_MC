@@ -32,6 +32,32 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    @Volatile private var pendingSaveContent: String? = null
+
+    private val createDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val content = pendingSaveContent
+        pendingSaveContent = null
+        if (uri != null && content != null) {
+            Thread {
+                try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                    }
+                    runOnUiThread {
+                        val okMsg = if (JreManager.isEnglish()) "Log file saved" else "Log dosyası kaydedildi"
+                        Toast.makeText(this@MainActivity, okMsg, Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        val errMsg = if (JreManager.isEnglish()) "Failed to save file: ${e.message}" else "Dosya kaydedilemedi: ${e.message}"
+                        Toast.makeText(this@MainActivity, errMsg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -332,6 +358,23 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 openInAppBrowser(Uri.parse(trimmed))
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun saveTextFile(filename: String, content: String): Boolean {
+            val sanitized = filename
+                .replace(Regex("""[\\/:*?"<>|\r\n]+"""), "_")
+                .trim()
+                .ifEmpty { "console.log" }
+            pendingSaveContent = content
+            runOnUiThread {
+                try {
+                    createDocumentLauncher.launch(sanitized)
+                } catch (_: Exception) {
+                    pendingSaveContent = null
+                }
             }
             return true
         }

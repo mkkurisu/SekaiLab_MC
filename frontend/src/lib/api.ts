@@ -113,6 +113,7 @@ export interface AndroidBridge {
   importArm64JreFile?: () => void;
   copyToClipboard?: (text: string) => boolean;
   readFromClipboard?: () => string;
+  saveTextFile?: (filename: string, content: string) => boolean;
   openExternalUrl?: (url: string) => boolean;
   stopLocalService(): void;
   requestBatteryUnrestricted(): void;

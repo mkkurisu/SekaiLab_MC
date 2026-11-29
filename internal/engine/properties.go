@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/FutureGadgetLab/sekailab-mc/internal/models"
@@ -305,9 +306,42 @@ func SyncCustomSkins(inst models.ServerInstance) error {
 	return nil
 }
 
-// SyncServerSettings synchronizes both offline authentication and custom skin policies for an instance.
+// SyncGeyserTransport ensures Geyser 2.10+ configs enable both NetherNet and RakNet
+// (needed for LAN/Android/legacy Bedrock clients) and assign a non-colliding WebRTC UDP port.
+func SyncGeyserTransport(inst models.ServerInstance) error {
+	if inst.Path == "" || !inst.CrossPlay.Enabled ||
+		inst.Engine == models.EngineBDS ||
+		inst.Engine == models.EnginePowerNukkitX ||
+		inst.Engine == models.EngineVanilla {
+		return nil
+	}
+	webrtcPort := strconv.Itoa(geyserWebrtcPort(inst))
+	geyserConfigs := []string{
+		filepath.Join(inst.Path, "plugins", "Geyser-Spigot", "config.yml"),
+		filepath.Join(inst.Path, "config", "Geyser-Fabric", "config.yml"),
+		filepath.Join(inst.Path, "config", "Geyser-NeoForge", "config.yml"),
+	}
+	for _, cfgPath := range geyserConfigs {
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			continue
+		}
+		updated := string(raw)
+		updated = setYAMLSubKey(updated, "bedrock", "transport", "both")
+		updated = setYAMLSubKey(updated, "bedrock", "webrtc-port", webrtcPort)
+		if updated != string(raw) {
+			_ = writeFileAtomicText(cfgPath, updated)
+		}
+	}
+	return nil
+}
+
+// SyncServerSettings synchronizes offline authentication, custom skin policies, and Geyser transport settings.
 func SyncServerSettings(inst models.ServerInstance) error {
 	if err := SyncOfflineMode(inst); err != nil {
+		return err
+	}
+	if err := SyncGeyserTransport(inst); err != nil {
 		return err
 	}
 	return SyncCustomSkins(inst)
