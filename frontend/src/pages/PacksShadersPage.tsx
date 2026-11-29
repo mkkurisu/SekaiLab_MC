@@ -15,7 +15,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import { apiFetch, formatBytes, getApiBaseUrl } from '../lib/api';
+import { apiFetch, formatBytes, getApiBaseUrl, getRemoteConnection } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
 import {
   CustomSkinUploadResult,
@@ -32,6 +32,29 @@ function extractMojangSkinHash(textureUrl?: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+function resolveMediaUrl(raw?: string): string {
+  if (!raw || !raw.trim()) return '';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/')) return trimmed;
+  const full = `${getApiBaseUrl()}${trimmed}`;
+  const remote = getRemoteConnection();
+  if (remote.enabled && remote.token) {
+    const sep = full.includes('?') ? '&' : '?';
+    return `${full}${sep}token=${encodeURIComponent(remote.token)}`;
+  }
+  return full;
+}
+
+function isPixelArtPreviewUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  return (
+    lower.includes('skinmc.net/api/v1/renders/') ||
+    lower.includes('/api/skins/preview') ||
+    lower.includes('mcskins.top/assets/images/p/') ||
+    (lower.includes('/skins/') && lower.includes('/image'))
+  );
+}
+
 const SkinPreviewImg: React.FC<{
   primaryUrl: string;
   fallbackUrl?: string;
@@ -39,7 +62,7 @@ const SkinPreviewImg: React.FC<{
   alt: string;
   className?: string;
 }> = ({ primaryUrl, fallbackUrl, rawTextureUrl, alt, className }) => {
-  const candidates = [primaryUrl, fallbackUrl, rawTextureUrl].filter((u): u is string => Boolean(u && u.trim()));
+  const candidates = [primaryUrl, fallbackUrl, rawTextureUrl].map(resolveMediaUrl).filter(Boolean);
   const [idx, setIdx] = useState(0);
 
   useEffect(() => {
@@ -60,12 +83,13 @@ const SkinPreviewImg: React.FC<{
       src={src}
       alt={alt}
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => {
         if (idx + 1 < candidates.length) {
           setIdx((i) => i + 1);
         }
       }}
-      style={{ imageRendering: idx === candidates.length - 1 ? 'pixelated' : 'auto' }}
+      style={{ imageRendering: isPixelArtPreviewUrl(src) ? 'pixelated' : 'auto' }}
       className={className}
     />
   );
@@ -531,7 +555,11 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                       <SkinPreviewImg
                         primaryUrl={item.previewUrl}
                         fallbackUrl={item.fallbackPreviewUrl}
-                        rawTextureUrl={item.textureUrl}
+                        rawTextureUrl={
+                          item.textureHash
+                            ? `/api/skins/preview?hash=${encodeURIComponent(item.textureHash)}&variant=${encodeURIComponent(item.variant || 'classic')}`
+                            : undefined
+                        }
                         alt={item.name}
                         className="h-full max-w-full object-contain"
                       />
@@ -797,7 +825,7 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                       <SkinPreviewImg
                         primaryUrl={`https://visage.surgeplay.com/full/192/${texHash}`}
                         fallbackUrl={`https://mc-heads.net/body/${texHash}/120`}
-                        rawTextureUrl={s.textureUrl}
+                        rawTextureUrl={`/api/skins/preview?hash=${encodeURIComponent(texHash)}&variant=${encodeURIComponent(s.variant || 'classic')}`}
                         alt={s.name}
                         className="h-12 w-10 shrink-0 rounded-lg border border-white/10 bg-slate-900 object-contain p-0.5"
                       />
@@ -936,11 +964,11 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     {s.textureUrl ? (
-                      <img
-                        src={`${getApiBaseUrl()}${s.textureUrl}`}
+                      <SkinPreviewImg
+                        primaryUrl={`${s.textureUrl}?preview=1&variant=${encodeURIComponent(s.variant || 'classic')}`}
+                        fallbackUrl={s.textureUrl}
                         alt={s.name}
-                        style={{ imageRendering: 'pixelated' }}
-                        className="h-10 w-10 shrink-0 rounded-lg border border-white/10 bg-slate-900 object-contain p-0.5"
+                        className="h-12 w-10 shrink-0 rounded-lg border border-white/10 bg-slate-900 object-contain p-0.5"
                       />
                     ) : (
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-900 text-xs font-bold text-violet-300">

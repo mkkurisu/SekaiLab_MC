@@ -211,6 +211,19 @@ func resolveRelativeURL(base, rel string) string {
 	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(r, "/")
 }
 
+func buildSkinPreviewEndpointURL(hash, downloadURL, variant string) string {
+	q := url.Values{}
+	if cleanHash := ExtractTextureHash(hash); cleanHash != "" {
+		q.Set("hash", cleanHash)
+	} else if dl := strings.TrimSpace(downloadURL); dl != "" {
+		q.Set("url", dl)
+	}
+	if strings.EqualFold(strings.TrimSpace(variant), "slim") {
+		q.Set("variant", "slim")
+	}
+	return "/api/skins/preview?" + q.Encode()
+}
+
 // 1. SkinMC.net
 func fetchSkinMCSkins(ctx context.Context, query string, page int) ([]models.OnlineSkinItem, bool, error) {
 	base := strings.TrimRight(skinMCBaseURL, "/")
@@ -254,15 +267,16 @@ func fetchSkinMCSkins(ctx context.Context, query string, page int) ([]models.Onl
 		if len(short) > 6 {
 			short = short[:6]
 		}
+		dlURL := fmt.Sprintf("%s/api/v1/renders/skins/%s/skin", base, uuid)
 		out = append(out, models.OnlineSkinItem{
 			ID:                 "skinmc:" + uuid,
 			Name:               fmt.Sprintf("%s_%s", labelBase, short),
 			Source:             "skinmc",
 			SourceLabel:        "SkinMC",
 			Variant:            "classic",
-			DownloadURL:        fmt.Sprintf("%s/api/v1/renders/skins/%s/skin", base, uuid),
+			DownloadURL:        dlURL,
 			PreviewURL:         fmt.Sprintf("%s/api/v1/renders/skins/%s/full", base, uuid),
-			FallbackPreviewURL: fmt.Sprintf("%s/api/v1/renders/skins/%s/head", base, uuid),
+			FallbackPreviewURL: buildSkinPreviewEndpointURL("", dlURL, "classic"),
 		})
 		if len(out) >= 24 {
 			break
@@ -308,15 +322,16 @@ func fetchNeedCoolerShoesSkins(ctx context.Context, query string, page int) ([]m
 		if cleanTitle == "" {
 			cleanTitle = "ncs_" + id
 		}
+		dlURL := fmt.Sprintf("%s/skins/%s/download", base, id)
 		out = append(out, models.OnlineSkinItem{
 			ID:                 "ncs:" + id,
 			Name:               cleanTitle,
 			Source:             "ncs",
 			SourceLabel:        "NeedCoolerShoes",
 			Variant:            "classic",
-			DownloadURL:        fmt.Sprintf("%s/skins/%s/download", base, id),
-			PreviewURL:         fmt.Sprintf("%s/skins/%s/social.png", base, id),
-			FallbackPreviewURL: fmt.Sprintf("%s/skins/%s/download", base, id),
+			DownloadURL:        dlURL,
+			PreviewURL:         buildSkinPreviewEndpointURL("", dlURL, "classic"),
+			FallbackPreviewURL: fmt.Sprintf("%s/skins/%s/social.png", base, id),
 		})
 	}
 
@@ -382,15 +397,16 @@ func fetchMCSkinsTopSkins(ctx context.Context, query string, page int) ([]models
 		if alt == "" {
 			alt = slug
 		}
+		dlURL := fmt.Sprintf("%s/assets/images/skin/%s.png", base, slug)
 		all = append(all, models.OnlineSkinItem{
 			ID:                 "mcskins:" + slug,
 			Name:               alt,
 			Source:             "mcskins",
 			SourceLabel:        "MCSkins.top",
 			Variant:            "classic",
-			DownloadURL:        fmt.Sprintf("%s/assets/images/skin/%s.png", base, slug),
+			DownloadURL:        dlURL,
 			PreviewURL:         resolveRelativeURL(base, imgRel),
-			FallbackPreviewURL: fmt.Sprintf("%s/assets/images/p/skin-%s-preview-mid.png", base, slug),
+			FallbackPreviewURL: buildSkinPreviewEndpointURL("", dlURL, "classic"),
 		})
 	}
 
@@ -448,9 +464,12 @@ func fetchMSkinsNetSkins(ctx context.Context, query string, page int) ([]models.
 		}
 
 		dlURL := fmt.Sprintf("%s/en/skin/%s/download", base, slug)
-		previewURL := dlURL
-		if imgPath != "" {
+		localPreview := buildSkinPreviewEndpointURL("", dlURL, "classic")
+		previewURL := localPreview
+		fallbackPreview := ""
+		if imgPath != "" && strings.Contains(imgPath, "/uploads/preview3d/") {
 			previewURL = resolveRelativeURL(base, imgPath)
+			fallbackPreview = localPreview
 		}
 
 		title := ""
@@ -473,7 +492,7 @@ func fetchMSkinsNetSkins(ctx context.Context, query string, page int) ([]models.
 			Variant:            "classic",
 			DownloadURL:        dlURL,
 			PreviewURL:         previewURL,
-			FallbackPreviewURL: dlURL,
+			FallbackPreviewURL: fallbackPreview,
 		})
 		if len(out) >= 24 {
 			break

@@ -32,6 +32,11 @@ type cachedVersionList struct {
 	fetchedAt time.Time
 }
 
+type cachedSkinPreview struct {
+	data      []byte
+	createdAt time.Time
+}
+
 type Server struct {
 	store    *storage.Store
 	manager  *engine.Manager
@@ -54,25 +59,28 @@ type Server struct {
 	javaCacheMu     sync.Mutex
 	cachedJava      engine.JavaInfo
 	cachedJavaAt    time.Time
-	depsMu          sync.Mutex
-	depsState       models.DepsEnsureStatus
-	versionsCacheMu sync.Mutex
-	versionsCache   map[models.EngineType]cachedVersionList
+	depsMu           sync.Mutex
+	depsState        models.DepsEnsureStatus
+	versionsCacheMu  sync.Mutex
+	versionsCache    map[models.EngineType]cachedVersionList
+	skinPreviewMu    sync.Mutex
+	skinPreviewCache map[string]cachedSkinPreview
 }
 
 func NewServer(store *storage.Store, manager *engine.Manager, playit *network.PlayitManager, staticFS fs.FS) *Server {
 	s := &Server{
-		store:         store,
-		manager:       manager,
-		playit:        playit,
-		portwarp:      network.NewPortwarpManager(store.DataDir(), store.BinDir()),
-		bore:          network.NewBoreManager(),
-		e4mc:          network.NewE4mcManager(),
-		pinggy:        network.NewPinggyManager(),
-		p2p:           network.NewP2PManager(),
-		staticFS:      staticFS,
-		shutdownCh:    make(chan struct{}),
-		versionsCache: make(map[models.EngineType]cachedVersionList),
+		store:            store,
+		manager:          manager,
+		playit:           playit,
+		portwarp:         network.NewPortwarpManager(store.DataDir(), store.BinDir()),
+		bore:             network.NewBoreManager(),
+		e4mc:             network.NewE4mcManager(),
+		pinggy:           network.NewPinggyManager(),
+		p2p:              network.NewP2PManager(),
+		staticFS:         staticFS,
+		shutdownCh:       make(chan struct{}),
+		versionsCache:    make(map[models.EngineType]cachedVersionList),
+		skinPreviewCache: make(map[string]cachedSkinPreview),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -290,6 +298,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /packs/{id}/{filename}", s.handleServePackFile)
 	mux.HandleFunc("GET /api/servers/{id}/skins", s.handleListCustomSkins)
 	mux.HandleFunc("GET /api/skins/gallery", s.handleSearchOnlineSkins)
+	mux.HandleFunc("GET /api/skins/preview", s.handleRenderOnlineSkinPreview)
 	mux.HandleFunc("POST /api/servers/{id}/skins/upload-png", s.handleUploadCustomPNGSkin)
 	mux.HandleFunc("POST /api/servers/{id}/skins/import-online", s.handleImportOnlineSkin)
 	mux.HandleFunc("POST /api/servers/{id}/skins/apply", s.handleApplyCustomSkin)
@@ -410,7 +419,7 @@ func shouldGzipRequest(r *http.Request) bool {
 		return false
 	}
 	p := strings.ToLower(r.URL.Path)
-	if strings.HasPrefix(p, "/packs/") || strings.HasSuffix(p, "/export") || strings.HasSuffix(p, "/export-mrpack") {
+	if strings.HasPrefix(p, "/packs/") || strings.HasPrefix(p, "/api/skins/preview") || strings.HasSuffix(p, "/image") || strings.HasSuffix(p, "/export") || strings.HasSuffix(p, "/export-mrpack") {
 		return false
 	}
 	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".ico", ".zip", ".jar", ".mcpack", ".mcaddon", ".gz", ".woff2"} {
@@ -1654,6 +1663,89 @@ func (s *Server) handleSearchOnlineSkins(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, res)
 }
 
+func isDisallowedSkinInputErr(hash string, err error) bool {
+	if err == nil || addons.ExtractTextureHash(hash) != "" {
+		return false
+	}
+	msgLower := strings.ToLower(err.Error())
+	return strings.Contains(msgLower, "geçersiz") ||
+		strings.Contains(msgLower, "izin verilmeyen") ||
+		strings.Contains(msgLower, "disallowed") ||
+		strings.Contains(msgLower, "invalid") ||
+		strings.Contains(msgLower, "missing") ||
+		strings.Contains(msgLower, "https")
+}
+
+func (s *Server) handleRenderOnlineSkinPreview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	rawURL := strings.TrimSpace(q.Get("url"))
+	hash := strings.TrimSpace(q.Get("hash"))
+	variant := strings.ToLower(strings.TrimSpace(q.Get("variant")))
+	if variant != "slim" {
+		variant = "classic"
+	}
+
+	cacheKey := variant + "|" + strings.ToLower(hash) + "|" + rawURL
+	now := time.Now()
+
+	s.skinPreviewMu.Lock()
+	if s.skinPreviewCache != nil {
+		if entry, ok := s.skinPreviewCache[cacheKey]; ok && now.Sub(entry.createdAt) < 30*time.Minute && len(entry.data) > 0 {
+			data := entry.data
+			s.skinPreviewMu.Unlock()
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			_, _ = w.Write(data)
+			return
+		}
+	}
+	s.skinPreviewMu.Unlock()
+
+	rawPNG, err := addons.DownloadOnlineSkinPNG(r.Context(), hash, rawURL)
+	if err != nil {
+		status := http.StatusBadGateway
+		if isDisallowedSkinInputErr(hash, err) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+
+	rendered, err := addons.RenderSkinFrontPreviewPNG(rawPNG, variant == "slim", 256)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	s.skinPreviewMu.Lock()
+	if s.skinPreviewCache == nil {
+		s.skinPreviewCache = make(map[string]cachedSkinPreview)
+	}
+	if len(s.skinPreviewCache) >= 256 {
+		for k, v := range s.skinPreviewCache {
+			if now.Sub(v.createdAt) >= 30*time.Minute {
+				delete(s.skinPreviewCache, k)
+			}
+		}
+		if len(s.skinPreviewCache) >= 256 {
+			deleted := 0
+			for k := range s.skinPreviewCache {
+				delete(s.skinPreviewCache, k)
+				deleted++
+				if deleted >= 64 {
+					break
+				}
+			}
+		}
+	}
+	s.skinPreviewCache[cacheKey] = cachedSkinPreview{data: rendered, createdAt: now}
+	s.skinPreviewMu.Unlock()
+
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(rendered)
+}
+
 func (s *Server) handleImportOnlineSkin(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	inst, err := s.store.GetInstance(id)
@@ -1675,8 +1767,7 @@ func (s *Server) handleImportOnlineSkin(w http.ResponseWriter, r *http.Request) 
 	rawBytes, err := addons.DownloadOnlineSkinPNG(r.Context(), body.TextureHash, body.DownloadURL)
 	if err != nil {
 		status := http.StatusBadGateway
-		msgLower := strings.ToLower(err.Error())
-		if addons.ExtractTextureHash(body.TextureHash) == "" && (strings.Contains(msgLower, "geçersiz") || strings.Contains(msgLower, "izin verilmeyen") || strings.Contains(msgLower, "disallowed") || strings.Contains(msgLower, "invalid") || strings.Contains(msgLower, "missing") || strings.Contains(msgLower, "https")) {
+		if isDisallowedSkinInputErr(body.TextureHash, err) {
 			status = http.StatusBadRequest
 		}
 		writeError(w, status, err.Error())
@@ -1857,6 +1948,26 @@ func (s *Server) handleServeCustomSkinImage(w http.ResponseWriter, r *http.Reque
 	if _, err := os.Stat(imgPath); err != nil {
 		http.NotFound(w, r)
 		return
+	}
+	if r.URL.Query().Get("preview") == "1" {
+		if rawPNG, rErr := os.ReadFile(imgPath); rErr == nil {
+			variant := strings.TrimSpace(r.URL.Query().Get("variant"))
+			if variant == "" {
+				safeTarget := addons.SanitizeSkinName(rawName)
+				for _, item := range addons.ListBedrockSkins(inst) {
+					if strings.EqualFold(item.Name, safeTarget) {
+						variant = item.Variant
+						break
+					}
+				}
+			}
+			if rendered, renErr := addons.RenderSkinFrontPreviewPNG(rawPNG, strings.EqualFold(variant, "slim"), 256); renErr == nil {
+				w.Header().Set("Content-Type", "image/png")
+				w.Header().Set("Cache-Control", "no-cache")
+				_, _ = w.Write(rendered)
+				return
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "image/png")
 	http.ServeFile(w, r, imgPath)

@@ -53,7 +53,11 @@ func TestSearchOnlineSkinsMultiSiteFilteringAndDedup(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<a href="/skin/hoodiegirl" class="searchprev"><img src="/assets/images/p/skin-hoodiegirl-preview-small.png" alt="Hoodie Girl" /></a>`))
 
-		case r.URL.Path == "/mskins/en/skins" || r.URL.Path == "/mskins/en/search":
+		case r.URL.Path == "/mskins/en/skins":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<a class="skin_link" href="https://mskins.net/en/skin/qCritz-A1b2C"><img src="/render/full/350/qCritz.png" alt="Minecraft skin qCritz"></a><a class="skin_link" href="https://mskins.net/en/skin/Girl-3XP2x"><img src="/uploads/preview3d/63/5c/Girl_350.png" alt="Minecraft skin Cute Girl"></a>`))
+
+		case r.URL.Path == "/mskins/en/search":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<a class="skin_link" href="https://mskins.net/en/skin/Girl-3XP2x"><img src="/uploads/preview3d/63/5c/Girl_350.png" alt="Minecraft skin Cute Girl"></a>`))
 
@@ -179,7 +183,18 @@ func TestSearchOnlineSkinsMultiSiteFilteringAndDedup(t *testing.T) {
 		t.Fatalf("unexpected Mojang fallback result: %+v", fbRes.Skins)
 	}
 
-	// 4. Individual per-site source filters
+	// 4. Individual per-site source filters + verify MSkins preview replacement rule
+	msTrend, mErr := SearchOnlineSkinsWithOptions(ctx, "", "mskins", "", 1)
+	if mErr != nil || len(msTrend.Skins) < 2 {
+		t.Fatalf("expected 2 mskins trending items, got err=%v items=%+v", mErr, msTrend.Skins)
+	}
+	if !strings.HasPrefix(msTrend.Skins[0].PreviewURL, "/api/skins/preview?url=") || msTrend.Skins[0].FallbackPreviewURL != "" {
+		t.Fatalf("expected /render/full/350/ MSkins item to use /api/skins/preview with empty fallback, got %+v", msTrend.Skins[0])
+	}
+	if !strings.Contains(msTrend.Skins[1].PreviewURL, "/uploads/preview3d/") || !strings.HasPrefix(msTrend.Skins[1].FallbackPreviewURL, "/api/skins/preview?url=") {
+		t.Fatalf("expected /uploads/preview3d/ MSkins item with /api/skins/preview fallback, got %+v", msTrend.Skins[1])
+	}
+
 	for _, src := range []string{"skinmc", "ncs", "mcskins", "mskins"} {
 		singleRes, sErr := SearchOnlineSkinsWithOptions(ctx, "girl", src, "tag", 1)
 		if sErr != nil {
