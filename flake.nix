@@ -39,6 +39,19 @@
           };
 
           vendorHash = "sha256-h3y9CejFWRvxWmOVACsHrDv2oLx7Ho7jBx+OrIjTnN0=";
+
+          desktopItem = pkgs.makeDesktopItem {
+            name = "sekailab-mc";
+            desktopName = "SekaiLab MC";
+            comment = "Cross-platform Minecraft Java & Bedrock local server manager";
+            exec = "sekailab-mc";
+            icon = "sekailab-mc";
+            terminal = false;
+            categories = [ "Game" "Utility" ];
+            startupWMClass = "SekaiLab MC";
+          };
+
+          javaPath = pkgs.lib.makeBinPath [ pkgs.jdk25_headless ];
         in
         {
           sekailab-mc = pkgs.buildGoModule {
@@ -53,6 +66,7 @@
             nativeBuildInputs = with pkgs; [
               pkg-config
               wrapGAppsHook3
+              copyDesktopItems
             ];
 
             buildInputs = with pkgs; [
@@ -60,6 +74,8 @@
               webkitgtk_4_1
               glib-networking
             ];
+
+            desktopItems = [ desktopItem ];
 
             preBuild = ''
               rm -rf web/dist
@@ -69,6 +85,15 @@
 
             postInstall = ''
               ln -s $out/bin/sekailab-mc $out/bin/SekaiLab-MC
+              install -Dm644 build/appicon.png $out/share/icons/hicolor/1024x1024/apps/sekailab-mc.png
+              mkdir -p $out/share/pixmaps
+              ln -s ../icons/hicolor/1024x1024/apps/sekailab-mc.png $out/share/pixmaps/sekailab-mc.png
+            '';
+
+            preFixup = ''
+              gappsWrapperArgs+=(
+                --suffix PATH : ${javaPath}
+              )
             '';
 
             # Tests may invoke `go build` or network helpers unavailable in the Nix sandbox
@@ -88,10 +113,19 @@
             env.CGO_ENABLED = 0;
             ldflags = [ "-s" "-w" ];
 
+            nativeBuildInputs = with pkgs; [
+              makeWrapper
+            ];
+
             preBuild = ''
               rm -rf web/dist
               mkdir -p web/dist
               cp -r ${frontend}/* web/dist/
+            '';
+
+            postInstall = ''
+              wrapProgram $out/bin/sekailab-daemon \
+                --suffix PATH : ${javaPath}
             '';
 
             doCheck = false;

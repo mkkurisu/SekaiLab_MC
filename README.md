@@ -117,6 +117,8 @@ sekailab-mc.url = "github:mkkurisu/SekaiLab_MC";
 inputs.sekailab-mc.packages.${pkgs.stdenv.hostPlatform.system}.default
 ```
 
+> **NixOS Çalışma Zamanı Notu:** Paket, varsayılan yedek olarak `jdk25_headless` içerdiği için Java sunucuları ek ayar olmadan çalışır. Çalışma zamanında dinamik Linux ikilisi olarak indirilen **Bedrock (BDS)**, **playit.gg** veya **PortWarp** bileşenlerini kullanacaksanız NixOS yapılandırmanızda `programs.nix-ld.enable = true;` etkinleştirmeniz önerilir.
+
 ### Android ARM64 Core + APK Derleme
 ```bash
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w" \
