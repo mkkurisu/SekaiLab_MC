@@ -29,7 +29,12 @@ const NetworkPage = lazy(() => import('./pages/NetworkPage').then((m) => ({ defa
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 export function App() {
-  const [lang, setLang] = useState<Lang>('tr');
+  const [lang, setLang] = useState<Lang>(() => {
+    if (typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('tr')) {
+      return 'tr';
+    }
+    return 'en';
+  });
   const [tab, setTab] = useState('dashboard');
   const mainRef = useRef<HTMLElement | null>(null);
   const [servers, setServers] = useState<ServerInstance[]>([]);

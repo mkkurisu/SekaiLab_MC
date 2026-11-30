@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Archive, Check, Download, Globe2, Loader2, RotateCcw, Trash2, Upload } from 'lucide-react';
-import { apiFetch, formatBytes, getApiBaseUrl } from '../lib/api';
+import { Archive, Check, Download, Globe2, Loader2, Package, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { apiFetch, formatBytes, getApiBaseUrl, pollPackageJob, triggerPackageDownload, uploadFormDataWithProgress } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
-import { BackupInfo, ServerInstance, WorldInfo } from '../types';
+import { BackupInfo, PackageJobStatus, ServerInstance, WorldInfo } from '../types';
 import { WorldlineGraph } from '../components/WorldlineGraph';
 
 interface Props {
@@ -16,6 +16,8 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
   const [worlds, setWorlds] = useState<WorldInfo[]>([]);
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [busy, setBusy] = useState(false);
+  const [pkgJob, setPkgJob] = useState<PackageJobStatus | null>(null);
+  const [pkgBusy, setPkgBusy] = useState(false);
   const [status, setStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -129,6 +131,64 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
     }
   };
 
+  const handleExportSLWP = async () => {
+    if (!server) return;
+    setPkgBusy(true);
+    setStatus(null);
+    setPkgJob(null);
+    try {
+      const started = await apiFetch<PackageJobStatus>(`/api/servers/${server.id}/packages/export`, {
+        method: 'POST',
+        body: JSON.stringify({ type: 'slwp', worldName: server.activeWorld }),
+      });
+      setPkgJob(started);
+      const done = await pollPackageJob(started.id, (j) => setPkgJob(j));
+      setPkgJob(done);
+      setStatus({ type: 'success', text: `${t.slwpDoneMsg} ${done.filename || ''}` });
+    } catch (e: unknown) {
+      setStatus({ type: 'error', text: e instanceof Error ? e.message : t.backupErr });
+    } finally {
+      setPkgBusy(false);
+    }
+  };
+
+  const handleImportSLWP = async (file: File) => {
+    if (!server) return;
+    setPkgBusy(true);
+    setStatus(null);
+    setPkgJob(null);
+    try {
+      const fd = new FormData();
+      fd.append('targetServerId', server.id);
+      fd.append('file', file);
+      const started = await uploadFormDataWithProgress<PackageJobStatus>('/api/packages/import', fd, (upPct) => {
+        setPkgJob({
+          id: 'uploading',
+          kind: 'import',
+          packageType: 'slwp',
+          phase: 'scanning',
+          percent: Math.round(upPct * 0.45),
+          processedBytes: 0,
+          totalBytes: file.size,
+          processedFiles: 0,
+          totalFiles: 0,
+          done: false,
+          updatedAt: new Date().toISOString(),
+        });
+      });
+      setPkgJob(started);
+      const done = await pollPackageJob(started.id, (j) => setPkgJob({ ...j, percent: 45 + Math.round((j.percent || 0) * 0.55) }));
+      setPkgJob(done);
+      setStatus({ type: 'success', text: `${t.importedMsg} ${done.serverName || file.name}` });
+      await loadAll();
+      onRefresh();
+    } catch (e: unknown) {
+      setStatus({ type: 'error', text: e instanceof Error ? e.message : t.importErr });
+    } finally {
+      setPkgBusy(false);
+    }
+  };
+
   if (!server) {
     return <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-400">{t.selectServerFirst}</div>;
   }
@@ -146,13 +206,40 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
 
         <div className="flex flex-wrap gap-2">
           <button
-            disabled={busy}
+            disabled={busy || pkgBusy}
             onClick={() => createBackup()}
             className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
             {t.quickBackup}
           </button>
+          <button
+            disabled={busy || pkgBusy || server.status === 'online' || server.status === 'starting'}
+            onClick={() => void handleExportSLWP()}
+            className="flex items-center gap-2 rounded-xl border border-violet-500/30 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-45"
+          >
+            {pkgBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Package className="h-3.5 w-3.5" />}
+            {t.exportSlwpBtn}
+          </button>
+          <label
+            className={`flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 ${
+              pkgBusy || server.status === 'online' || server.status === 'starting' ? 'pointer-events-none opacity-45' : ''
+            }`}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>{t.importSlwpBtn}</span>
+            <input
+              type="file"
+              className="hidden"
+              accept=".slwp,.zip"
+              disabled={pkgBusy || server.status === 'online' || server.status === 'starting'}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) void handleImportSLWP(f);
+              }}
+            />
+          </label>
           <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:brightness-110">
             <Upload className="h-4 w-4" />
             <span>{t.uploadWorld}</span>
@@ -169,6 +256,37 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
           </label>
         </div>
       </div>
+
+      {pkgJob && (
+        <div className="glass-card rounded-2xl border border-violet-500/30 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-violet-200">
+              .SLWP {pkgJob.filename || ''} ({pkgJob.phase})
+            </span>
+            <div className="flex items-center gap-2">
+              {pkgJob.totalBytes > 0 && (
+                <span className="font-mono text-[11px] text-slate-400">
+                  {formatBytes(pkgJob.processedBytes)} / {formatBytes(pkgJob.totalBytes)}
+                </span>
+              )}
+              <span className="font-mono font-bold text-white">{pkgJob.percent}%</span>
+              {pkgJob.done && !pkgJob.error && pkgJob.kind === 'export' && (
+                <button
+                  type="button"
+                  onClick={() => triggerPackageDownload(pkgJob.id, pkgJob.filename)}
+                  className="flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:brightness-110"
+                >
+                  <Download className="h-3 w-3" />
+                  {t.downloadZipTitle}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
+            <div className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all" style={{ width: `${pkgJob.percent}%` }} />
+          </div>
+        </div>
+      )}
 
       {status && (
         <div

@@ -134,6 +134,7 @@ export const ConsolePage: React.FC<Props> = ({ server, lang }) => {
       { cmd: '!hava acik', descTr: 'Havayı açık yap', descEn: 'Clear weather' },
       { cmd: '!hava yagmur', descTr: 'Yağmur başlat', descEn: 'Set weather to rain' },
       { cmd: '!kaydet', descTr: 'Dünyayı diske kaydet', descEn: 'Flush world to disk' },
+      { cmd: '!reskin', descTr: 'Kendi atanmış skinini yeniden uygula (herkes)', descEn: 'Re-apply your own assigned skin (everyone)' },
       { cmd: '!sekai', descTr: 'Tüm !sekai OP komutları', descEn: 'List all OP commands' },
     ];
     if (trimmed === '!') return catalog;

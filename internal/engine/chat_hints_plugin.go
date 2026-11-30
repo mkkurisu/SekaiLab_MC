@@ -31,7 +31,7 @@ func SyncChatHintsPlugin(inst models.ServerInstance) error {
 	allowedPath := filepath.Join(dataDir, "allowed.txt")
 
 	cfg := inst.EffectiveChatCommands()
-	if !cfg.Enabled {
+	if !cfg.Enabled && !inst.CustomSkinsAllowed() {
 		_ = os.Remove(jarPath)
 		return nil
 	}
@@ -53,10 +53,14 @@ func SyncChatHintsPlugin(inst models.ServerInstance) error {
 	}
 	var b strings.Builder
 	b.WriteString("# SekaiLab MC extra allowed players for OP !sekai chat hints\n")
-	for _, p := range cfg.AllowedPlayers {
-		if clean := strings.TrimSpace(p); clean != "" {
-			b.WriteString(clean)
-			b.WriteByte('\n')
+	if !cfg.Enabled {
+		b.WriteString("# op-hints=disabled\n")
+	} else {
+		for _, p := range cfg.AllowedPlayers {
+			if clean := strings.TrimSpace(p); clean != "" {
+				b.WriteString(clean)
+				b.WriteByte('\n')
+			}
 		}
 	}
 	return writeFileAtomicText(allowedPath, b.String())

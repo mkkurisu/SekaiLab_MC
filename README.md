@@ -45,10 +45,11 @@ Her kritik anın öncesinde (Boss savaşı, TNT deneyi, dev yapı öncesi) düny
 - **World Diff (Ata Çizgiye Göre Fark):** Her düğümde ve sağ Inspector panelinde bir önceki düğüme kıyasla oynanma süresi (`+2 sa 15 dk oynandı`) ve dünya boyutu değişimi (`+1.6 MB`) gösterilir.
 - **Otomatik Dünya Haritası & Kapak Önizleme:** Sunucu durdurulduğunda veya **"Dünya İkonundan Yakala"** tetiklendiğinde `world_icon` / `server-icon.png` yoksa Java `level.dat` ve Anvil `region/*.mca` verisinden doğrudan saf Go ile arazi/biyom harita önizlemesi üretilir; isterseniz kendi `.png`/`.jpg` görselinizi yükleyebilir veya seçili düğüme doğrudan `Ctrl+V` ile ekran görüntüsü yapıştırabilirsiniz.
 
-### 3. OP `!` Sohbet Komutları & Otomatik Tamamlama
-Sunucu yetkilileri (ve izin verilen oyuncular) oyun içinden çıkmadan sunucuyu yönetebilir:
-- **Komutlar:** `!` / `!sekai` (interaktif yardım menüsü), `!durum`, `!yedek`, `!zaman <dal adı>`, `!saat <gün/gece/sayı>`, `!hava <acik/yagmur/firtina>`, `!kaydet`.
-- **Akıllı Tamamlama & Menü:** Paper/Purpur sunucularda gömülü `SekaiLabChatHints` eklentisi OP oyunculara sohbet tamamlaması (`!sekai`, `!durum` vb.) sağlar; tüm motorlarda tek `!` yazıldığında sürüme uyumlu tıklanabilir `/tellraw` menüsü açılır. Web konsolunda da `!` için açılır tamamlama listesi yer alır.
+### 3. Oyun İçi `!` Sohbet Komutları & `!reskin`
+Sunucu yetkilileri oyun içinden çıkmadan sunucuyu yönetebilir; ayrıca **`!reskin` tüm oyunculara açık (yalnızca kendi skini için)** çalışır:
+- **Herkese Açık Komut:** `!reskin` — Oyuncuya atanmış özel bir skin varsa sunucu tarafından yalnızca o oyuncuya tekrar uygulanır (özellikle mobil/Cross-Play'de oyunu alta atmadan anlık skin yenileme için).
+- **OP / Yetkili Komutları:** `!` / `!sekai` (interaktif yardım menüsü), `!durum`, `!yedek`, `!zaman <dal adı>`, `!saat <gün/gece/sayı>`, `!hava <acik/yagmur/firtina>`, `!kaydet`.
+- **Akıllı Tamamlama & Menü:** Paper/Purpur sunucularda gömülü `SekaiLabChatHints` eklentisi tüm oyunculara `!reskin` ve OP oyunculara `!sekai` sohbet tamamlaması sağlar; tüm motorlarda tek `!` yazıldığında sürüme uyumlu `/tellraw` menüsü açılır. Web konsolunda da `!` için tamamlama listesi yer alır.
 
 ### 4. Çoklu Mod / Eklenti Mağazası & Çok Siteli Skin Stüdyosu
 - **Mağaza Kaynakları:** Modrinth (otomatik bağımlılık çözümüyle), Hangar (PaperMC), SpigotMC (Spiget), CurseForge *(opsiyonel API anahtarı ile)*, GitHub Releases / Direkt URL ve yerel dosya yükleme.
@@ -65,10 +66,16 @@ Sunucu yetkilileri (ve izin verilen oyuncular) oyun içinden çıkmadan sunucuyu
 - **1-Tıkla Davet Kartı:** Aktif dünya çizgisi önizlemesi, bağlantı adresleri / P2P oda kodu ve slogan içeren paylaşılabilir PNG davet kartı + Discord metni üretimi.
 - **Doğrulanmış Biyom & Tohum (Seed) Şablonları:** Tek tıkla Kiraz Çiçeği Korusu, Soluk Bahçe, Bambu Ormanı, Deep Dark, Sahil Koyu ve daha fazla doğrulanmış seed ile tam konum sabitleme.
 
-### 6. Ağ, CGNAT & 6 Uzaktan Erişim Yöntemi
-- **Direkt P2P Oda Sistemi (STUN/UDP Hole Punching):** Aracı sunucusuz düşük gecikmeli bağlantı (Java TCP + Bedrock UDP).
+### 6. Ağ, CGNAT & Uzaktan Erişim
+- **Direkt P2P + Otomatik TURN Relay (STUN/UDP Hole Punching + RFC 5766 TURN):** Aracı sunucu olmadan düşük gecikmeli QUIC bağlantısı (Java TCP + Bedrock UDP); çift simetrik CGNAT ağlarında otomatik TURN Relay yedeği (Cloudflare Calls, özel coturn veya ücretsiz OpenRelay).
+- **Iroh (`dumbpipe`) & BYO VPS:** CGNAT aşımı için yönetilen `n0-computer/dumbpipe` relay tüneli veya `sekailab-daemon --relay` ile kendi Linux VPS IP'niz üzerinden şifreli QUIC ters tüneli.
 - **e4mc (QUIC)**, **pinggy.io**, **playit.gg** (Java TCP + Bedrock UDP), **PortWarp** ve **bore.pub** tünelleri.
-- Otomatik CGNAT/IPv6 tanılama, tek tıkla UPnP / NAT-PMP port açma ve Android **Companion (Uzak Kontrol)** QR eşleştirme.
+- Otomatik CGNAT/IPv6 tanılama, tek tıkla UPnP / NAT-PMP / PCP port açma ve Android **Companion (Uzak Kontrol)** QR eşleştirme.
+
+### 7. Taşınabilir Paketler (`.slsf` / `.slwp` / `.sltp`), OS Arşivi & Sistem Dili
+- **Taşınabilir Konteynerler:** Akışlı sıkıştırma ve canlı ilerleme çubuğu ile tam sunucu (`.slsf` — gizli anahtar ve `playit.toml` hariç, dünya/worldline/mod/skin dahil), dünya + boyut paketi (`.slwp`) ve mod/eklenti/skin şablonu (`.sltp`) dışa/içe aktarımı. Windows/Linux'tan Android'e alınan BDS `.slsf` paketleri otomatik olarak PowerNukkitX'e uyarlanır.
+- **İşletim Sistemi Arşiv Klasörü:** Windows'ta `Belgeler/SekaiLab_MC`, Linux'ta `~/SekaiLab_MC`, Android'de `Android/obb/.../SekaiLab MC` altında kalıcı klasörler.
+- **Sabit Sistem Dili:** İlk açılışta işletim sistemi dili otomatik algılanır; uygulama içi arayüz dili değişse bile arşiv klasör ve paket dosya isimlendirmeleri işletim sisteminin sabit dilini korur.
 
 ---
 

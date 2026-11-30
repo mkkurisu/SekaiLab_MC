@@ -153,6 +153,9 @@ class ServerForegroundService : Service() {
         env["QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING"] = "true"
         env["HOME"] = filesDir.absolutePath
         env["TMPDIR"] = tmpDir.absolutePath
+        val archiveRoot = File(obbDir ?: getExternalFilesDir(null) ?: filesDir, "SekaiLab MC").apply { mkdirs() }
+        env["SEKAILAB_ARCHIVE_DIR"] = archiveRoot.absolutePath
+        env["SEKAILAB_SYSTEM_LANG"] = if (Locale.getDefault().language.lowercase(Locale.ROOT).startsWith("tr")) "tr" else "en"
 
         val caBundle = exportAndroidCaBundle(File(cacheDir, "cacerts.pem"))
         if (caBundle != null) {

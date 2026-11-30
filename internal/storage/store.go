@@ -90,12 +90,31 @@ func (s *Store) loadConfig() error {
 			s.cfg.BindAddress = "127.0.0.1"
 		}
 	}
+	cfgChanged := false
 	if s.cfg.PairingToken == "" {
 		s.cfg.PairingToken = config.GeneratePairingToken()
-		_ = writeJSONAtomic(s.configPath, s.cfg)
+		cfgChanged = true
 	}
-	if s.cfg.Language == "" {
-		s.cfg.Language = "tr"
+	if s.cfg.SystemLanguage != "tr" && s.cfg.SystemLanguage != "en" {
+		s.cfg.SystemLanguage = config.DetectSystemLanguage()
+		cfgChanged = true
+	}
+	if s.cfg.Language != "tr" && s.cfg.Language != "en" {
+		s.cfg.Language = s.cfg.SystemLanguage
+		cfgChanged = true
+	}
+	if envArch := os.Getenv("SEKAILAB_ARCHIVE_DIR"); envArch != "" {
+		cleaned := filepath.Clean(envArch)
+		if s.cfg.ArchiveDir != cleaned {
+			s.cfg.ArchiveDir = cleaned
+			cfgChanged = true
+		}
+	} else if s.cfg.ArchiveDir == "" {
+		s.cfg.ArchiveDir = config.DefaultArchiveDir()
+		cfgChanged = true
+	}
+	if cfgChanged {
+		_ = writeJSONAtomic(s.configPath, s.cfg)
 	}
 	return nil
 }
@@ -145,8 +164,16 @@ func (s *Store) GetConfig() models.AppConfig {
 func (s *Store) UpdateConfig(fn func(*models.AppConfig)) (models.AppConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	fixedSysLang := s.cfg.SystemLanguage
+	if fixedSysLang != "tr" && fixedSysLang != "en" {
+		fixedSysLang = config.DetectSystemLanguage()
+	}
 	fn(&s.cfg)
 	s.cfg.DataDir = s.dataDir
+	s.cfg.SystemLanguage = fixedSysLang
+	if s.cfg.ArchiveDir == "" {
+		s.cfg.ArchiveDir = config.DefaultArchiveDir()
+	}
 	if s.cfg.RemoteEnabled {
 		s.cfg.BindAddress = "0.0.0.0"
 	} else {

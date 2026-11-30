@@ -19,9 +19,11 @@ import (
 	"time"
 
 	"github.com/mkkurisu/sekailab-mc/internal/addons"
+	"github.com/mkkurisu/sekailab-mc/internal/config"
 	"github.com/mkkurisu/sekailab-mc/internal/engine"
 	"github.com/mkkurisu/sekailab-mc/internal/models"
 	"github.com/mkkurisu/sekailab-mc/internal/network"
+	"github.com/mkkurisu/sekailab-mc/internal/portable"
 	"github.com/mkkurisu/sekailab-mc/internal/storage"
 	"github.com/mkkurisu/sekailab-mc/internal/worlds"
 	"github.com/gorilla/websocket"
@@ -48,6 +50,7 @@ type Server struct {
 	p2p      *network.P2PManager
 	iroh     *network.IrohManager
 	byovps   *network.VPSBridgeManager
+	portable *portable.Manager
 	staticFS fs.FS
 
 	upgrader websocket.Upgrader
@@ -81,6 +84,7 @@ func NewServer(store *storage.Store, manager *engine.Manager, playit *network.Pl
 		p2p:              network.NewP2PManager(),
 		iroh:             network.NewIrohManager(store.BinDir()),
 		byovps:           network.NewVPSBridgeManager(),
+		portable:         portable.NewManager(store),
 		staticFS:         staticFS,
 		shutdownCh:       make(chan struct{}),
 		versionsCache:    make(map[models.EngineType]cachedVersionList),
@@ -96,21 +100,40 @@ func NewServer(store *storage.Store, manager *engine.Manager, playit *network.Pl
 		manager.SetWorldlineSnapshotFunc(worlds.CreateWorldlineFromLive)
 		manager.SetOnServerStopped(worlds.SyncActiveWorldlineAfterStop)
 		manager.SetOnPlayerJoin(func(inst models.ServerInstance, playerName string) {
-			if addons.SkinModeForEngine(inst.Engine) != "skinsrestorer" {
+			if !inst.CustomSkinsAllowed() || addons.SkinModeForEngine(inst.Engine) != "skinsrestorer" {
 				return
 			}
 			assigned := addons.LookupAssignedSkin(inst.Path, playerName)
-			if assigned == "" || addons.PlayerSkinFileMatches(inst, playerName, assigned) {
+			if assigned == "" {
 				return
 			}
-			time.Sleep(1500 * time.Millisecond)
-			if !manager.IsRunning(inst.ID) || addons.PlayerSkinFileMatches(inst, playerName, assigned) {
+			// Wait briefly for player login / Geyser Floodgate UUID sync, then always re-issue
+			// live `skin set` when SkinsRestorer is present so stale cache doesn't drop the skin.
+			time.Sleep(2 * time.Second)
+			if !manager.IsRunning(inst.ID) {
 				return
 			}
 			_ = addons.SavePlayerSkinAssignment(inst, playerName, assigned)
 			if addons.HasSkinsRestorerPlugin(inst) {
 				_ = manager.SendCommand(inst.ID, fmt.Sprintf("skin set %s %s", assigned, playerName))
 			}
+		})
+		manager.SetOnPlayerReskin(func(inst models.ServerInstance, playerName string) (string, error) {
+			if addons.SkinModeForEngine(inst.Engine) != "skinsrestorer" {
+				return "", engine.ErrReskinUnsupported
+			}
+			if !addons.HasSkinsRestorerPlugin(inst) {
+				return "", engine.ErrSkinsRestorerMissing
+			}
+			assigned := addons.LookupAssignedSkin(inst.Path, playerName)
+			if assigned == "" {
+				return "", engine.ErrNoAssignedSkin
+			}
+			_ = addons.SavePlayerSkinAssignment(inst, playerName, assigned)
+			if err := manager.SendCommand(inst.ID, fmt.Sprintf("skin set %s %s", assigned, playerName)); err != nil {
+				return "", err
+			}
+			return assigned, nil
 		})
 	}
 	if store != nil {
@@ -380,6 +403,14 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/network/byovps/stop", s.handleBYOVPSStop)
 	mux.HandleFunc("POST /api/network/tunnel/auto-start", s.handleAutoStartTunnel)
 
+	// Portable Packages (.slsf / .slwp / .sltp) & OS Archive Folders
+	mux.HandleFunc("GET /api/archive/info", s.handleArchiveInfo)
+	mux.HandleFunc("POST /api/archive/open", s.handleOpenArchive)
+	mux.HandleFunc("POST /api/servers/{id}/packages/export", s.handleExportPackage)
+	mux.HandleFunc("POST /api/packages/import", s.handleImportPackage)
+	mux.HandleFunc("GET /api/packages/jobs/{jobId}", s.handleGetPackageJob)
+	mux.HandleFunc("GET /api/packages/jobs/{jobId}/download", s.handleDownloadPackageJob)
+
 	// WebSocket Console
 	mux.HandleFunc("GET /api/ws/console/{id}", s.handleWSConsole)
 
@@ -449,7 +480,7 @@ func shouldGzipRequest(r *http.Request) bool {
 		return false
 	}
 	p := strings.ToLower(r.URL.Path)
-	if strings.HasPrefix(p, "/packs/") || strings.HasPrefix(p, "/api/skins/preview") || strings.HasPrefix(p, "/api/skins/download") || strings.HasSuffix(p, "/image") || strings.HasSuffix(p, "/thumbnail") || strings.HasSuffix(p, "/export") || strings.HasSuffix(p, "/export-mrpack") {
+	if strings.HasPrefix(p, "/packs/") || strings.HasPrefix(p, "/api/skins/preview") || strings.HasPrefix(p, "/api/skins/download") || strings.HasSuffix(p, "/image") || strings.HasSuffix(p, "/thumbnail") || strings.HasSuffix(p, "/export") || strings.HasSuffix(p, "/export-mrpack") || strings.HasSuffix(p, "/download") {
 		return false
 	}
 	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".ico", ".zip", ".jar", ".mcpack", ".mcaddon", ".gz", ".woff2"} {
@@ -607,6 +638,12 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.GetConfig()
 	javaInfo := s.getJavaInfoCached(cfg)
 	ov := engine.CollectSystemOverview(s.store.DataDir(), javaInfo)
+	if cfg.SystemLanguage != "" {
+		ov.SystemLanguage = cfg.SystemLanguage
+	}
+	if cfg.ArchiveDir != "" {
+		ov.ArchiveDir = cfg.ArchiveDir
+	}
 	writeJSON(w, http.StatusOK, ov)
 }
 
@@ -1439,6 +1476,7 @@ func (s *Server) handleInstallModrinth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.mirrorInstalledAddonNames(inst, append(append([]string(nil), res.Installed...), res.Dependencies...))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -1484,6 +1522,7 @@ func (s *Server) handleInstallStoreAddon(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.mirrorInstalledAddonNames(inst, append(append([]string(nil), res.Installed...), res.Dependencies...))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -1526,6 +1565,9 @@ func (s *Server) handleUploadAddon(w http.ResponseWriter, r *http.Request) {
 	var agg models.AddonInstallResult
 	agg.Installed = []string{name}
 	for _, dp := range destPaths {
+		if fi, stErr := os.Stat(dp); stErr == nil && !fi.IsDir() {
+			s.mirrorFileToArchive("mods", filepath.Base(dp), dp)
+		}
 		depRes := addons.ResolveUploadedAddonDependencies(r.Context(), inst, dp, effectiveKind)
 		for _, d := range depRes.Dependencies {
 			agg.Dependencies = append(agg.Dependencies, d)
@@ -1901,6 +1943,7 @@ func (s *Server) handleDownloadOnlineSkin(w http.ResponseWriter, r *http.Request
 		contentType = "image/png"
 	}
 
+	s.mirrorBytesToArchive("skins", baseName+ext, rawBytes)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s%s"`, baseName, ext))
 	w.Header().Set("Cache-Control", "public, max-age=3600")
@@ -1953,6 +1996,7 @@ func (s *Server) saveServerSkinPNG(ctx context.Context, inst models.ServerInstan
 		if err != nil {
 			return nil, http.StatusBadRequest, err
 		}
+		s.mirrorBytesToArchive("skins", info.Name+".png", rawBytes)
 		return map[string]any{
 			"skin":    info,
 			"mode":    mode,
@@ -1973,6 +2017,7 @@ func (s *Server) saveServerSkinPNG(ctx context.Context, inst models.ServerInstan
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
+	s.mirrorBytesToArchive("skins", info.Name+".png", rawBytes)
 
 	hasPlugin := addons.HasSkinsRestorerPlugin(inst)
 	appliedLive := false
@@ -2422,6 +2467,10 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if info.Filename != "" {
+		backupPath := filepath.Join(inst.Path, "backups", filepath.Base(info.Filename))
+		s.mirrorFileToArchive("worlds", info.Filename, backupPath)
 	}
 	writeJSON(w, http.StatusCreated, info)
 }
@@ -3358,6 +3407,257 @@ func (s *Server) handleBYOVPSStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBYOVPSStop(w http.ResponseWriter, r *http.Request) {
 	_ = s.byovps.Stop()
 	writeJSON(w, http.StatusOK, s.byovps.Status())
+}
+
+func (s *Server) archiveRootAndLang() (string, string) {
+	cfg := s.store.GetConfig()
+	sysLang := cfg.SystemLanguage
+	if sysLang != "tr" && sysLang != "en" {
+		sysLang = cfg.Language
+	}
+	root := cfg.ArchiveDir
+	if root == "" {
+		root = config.DefaultArchiveDir()
+	}
+	return root, sysLang
+}
+
+func (s *Server) mirrorFileToArchive(category, filename, srcPath string) {
+	root, sysLang := s.archiveRootAndLang()
+	go func() {
+		_, _ = portable.MirrorFileToArchive(root, sysLang, category, filename, srcPath)
+	}()
+}
+
+func (s *Server) mirrorBytesToArchive(category, filename string, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	cp := append([]byte(nil), data...)
+	root, sysLang := s.archiveRootAndLang()
+	go func() {
+		_, _ = portable.MirrorBytesToArchive(root, sysLang, category, filename, cp)
+	}()
+}
+
+func (s *Server) mirrorInstalledAddonNames(inst models.ServerInstance, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	want := make(map[string]bool, len(names))
+	for _, n := range names {
+		if clean := strings.TrimSpace(n); clean != "" {
+			want[strings.ToLower(clean)] = true
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	list, err := addons.ListInstalledAddons(inst)
+	if err != nil {
+		return
+	}
+	for _, item := range list {
+		if want[strings.ToLower(item.Name)] && item.Path != "" {
+			if fi, stErr := os.Stat(item.Path); stErr == nil && !fi.IsDir() {
+				s.mirrorFileToArchive("mods", item.Name, item.Path)
+			}
+		}
+	}
+}
+
+func (s *Server) handleArchiveInfo(w http.ResponseWriter, r *http.Request) {
+	root, sysLang := s.archiveRootAndLang()
+	dirs, err := config.EnsureArchiveSubdirs(root, sysLang)
+	if err != nil {
+		dirs = config.ResolveArchiveSubdirs(root, sysLang)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"systemLanguage": sysLang,
+		"platformMode":   engine.DetectPlatformMode(),
+		"dirs":           dirs,
+	})
+}
+
+func (s *Server) handleOpenArchive(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Category string `json:"category"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	root, sysLang := s.archiveRootAndLang()
+	targetDir, err := portable.ResolveCategoryDir(root, sysLang, body.Category)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := portable.OpenFolderInOS(targetDir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"opened": true,
+		"path":   targetDir,
+	})
+}
+
+func (s *Server) handleExportPackage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	inst, err := s.store.GetInstance(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var body struct {
+		Type      string `json:"type"` // "slsf", "slwp", "sltp"
+		WorldName string `json:"worldName"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pkgType := portable.PackageType(strings.ToLower(strings.TrimSpace(body.Type)))
+	if pkgType == "" {
+		pkgType = portable.PackageSLSF
+	}
+	if (pkgType == portable.PackageSLSF || pkgType == portable.PackageSLWP) && s.manager.IsRunning(id) {
+		writeError(w, http.StatusConflict, "tam sunucu (.slsf) veya dunya (.slwp) disa aktarmadan once sunucuyu durdurun")
+		return
+	}
+	job, err := s.portable.StartExport(inst, pkgType, body.WorldName)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) handleImportPackage(w http.ResponseWriter, r *http.Request) {
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "gecersiz dosya yukleme istegi (multipart gerekli)")
+		return
+	}
+
+	var targetServerID, customName, adaptEngine string
+	var tempPath, origFilename string
+	buf := make([]byte, 64*1024)
+
+	cleanupTempOnErr := func() {
+		if tempPath != "" {
+			_ = os.Remove(tempPath)
+		}
+	}
+
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			cleanupTempOnErr()
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		name := part.FormName()
+		if name == "file" {
+			origFilename = part.FileName()
+			tmp, tErr := os.CreateTemp("", "sekailab-import-*.zip")
+			if tErr != nil {
+				_ = part.Close()
+				cleanupTempOnErr()
+				writeError(w, http.StatusInternalServerError, tErr.Error())
+				return
+			}
+			_, cErr := io.CopyBuffer(tmp, part, buf)
+			clErr := tmp.Close()
+			_ = part.Close()
+			if cErr != nil || clErr != nil {
+				_ = os.Remove(tmp.Name())
+				if cErr != nil {
+					writeError(w, http.StatusBadRequest, cErr.Error())
+				} else {
+					writeError(w, http.StatusInternalServerError, clErr.Error())
+				}
+				return
+			}
+			tempPath = tmp.Name()
+		} else {
+			rawVal, _ := io.ReadAll(io.LimitReader(part, 4096))
+			_ = part.Close()
+			val := strings.TrimSpace(string(rawVal))
+			switch name {
+			case "targetServerId":
+				targetServerID = val
+			case "name":
+				customName = val
+			case "adaptEngine":
+				adaptEngine = val
+			}
+		}
+	}
+
+	if tempPath == "" {
+		writeError(w, http.StatusBadRequest, "paket dosyasi secilmedi")
+		return
+	}
+	if targetServerID != "" && s.manager.IsRunning(targetServerID) {
+		cleanupTempOnErr()
+		writeError(w, http.StatusConflict, "dunya (.slwp) veya sablon (.sltp) ice aktarmadan once hedef sunucuyu durdurun")
+		return
+	}
+
+	job, err := s.portable.StartImportFromTempFile(
+		tempPath,
+		origFilename,
+		targetServerID,
+		customName,
+		adaptEngine,
+		engine.DetectPlatformMode(),
+	)
+	if err != nil {
+		cleanupTempOnErr()
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) handleGetPackageJob(w http.ResponseWriter, r *http.Request) {
+	jobID := r.PathValue("jobId")
+	job, ok := s.portable.GetJob(jobID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "islem bulunamadi")
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *Server) handleDownloadPackageJob(w http.ResponseWriter, r *http.Request) {
+	jobID := r.PathValue("jobId")
+	job, ok := s.portable.GetJob(jobID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "islem bulunamadi")
+		return
+	}
+	if !job.Done || job.Error != "" || job.OutputPath == "" {
+		writeError(w, http.StatusConflict, "paket henuz hazir degil")
+		return
+	}
+	f, err := os.Open(job.OutputPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "paket dosyasi bulunamadi")
+		return
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	dlName := portable.SanitizeFilename(job.Filename)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, dlName))
+	http.ServeContent(w, r, dlName, stat.ModTime(), f)
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {

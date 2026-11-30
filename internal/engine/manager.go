@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -66,6 +67,7 @@ type runningProc struct {
 	lastNonEmptyAt   time.Time
 	ecoIdleActive    bool
 	lastChatCmdAt    time.Time
+	lastReskinAt     map[string]time.Time
 	backupMu         sync.Mutex
 	locateCh           chan models.SpawnCoords
 	locateFailCh       chan struct{}
@@ -109,13 +111,30 @@ type Manager struct {
 	onAutoBackup        AutoBackupFunc
 	onWorldlineSnapshot WorldlineSnapshotFunc
 	onServerStopped     func(inst models.ServerInstance, sessionSec int64)
+	onPlayerReskin      ReskinFunc
 	shuttingDown        bool
 }
+
+// ReskinFunc re-applies an already-assigned skin for a specific player on demand.
+type ReskinFunc func(inst models.ServerInstance, playerName string) (skinName string, err error)
+
+var (
+	ErrNoAssignedSkin       = errors.New("no assigned skin for player")
+	ErrReskinUnsupported    = errors.New("reskin unsupported on this server engine")
+	ErrSkinsRestorerMissing = errors.New("skinsrestorer plugin not installed")
+)
 
 // SetOnPlayerJoin registers a callback invoked asynchronously whenever a player logs into a running server.
 func (m *Manager) SetOnPlayerJoin(fn func(inst models.ServerInstance, playerName string)) {
 	m.mu.Lock()
 	m.onPlayerJoin = fn
+	m.mu.Unlock()
+}
+
+// SetOnPlayerReskin registers a callback invoked when a player runs !reskin in game chat.
+func (m *Manager) SetOnPlayerReskin(fn ReskinFunc) {
+	m.mu.Lock()
+	m.onPlayerReskin = fn
 	m.mu.Unlock()
 }
 

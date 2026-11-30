@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -522,13 +523,95 @@ func TestSyncChatHintsPluginPaperAndDisabled(t *testing.T) {
 		t.Fatalf("expected allowed.txt synced, got err=%v body=%q", err, string(allowedRaw))
 	}
 
-	// Disabling ChatCommands removes plugin JAR cleanly
+	// Disabling ChatCommands alone still keeps JAR for public !reskin if AllowCustomSkins is enabled;
+	// disabling both removes plugin JAR cleanly.
+	disabledSkins := false
 	inst.ChatCommands.Enabled = false
+	inst.AllowCustomSkins = &disabledSkins
 	if err := SyncChatHintsPlugin(inst); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(jarPath); !os.IsNotExist(err) {
-		t.Fatalf("expected plugin JAR removed when ChatCommands disabled")
+		t.Fatalf("expected plugin JAR removed when both ChatCommands and CustomSkins are disabled")
+	}
+}
+
+func TestReskinSelfOnlyUniversalAccessAndCooldown(t *testing.T) {
+	p, cmd, arg, ok := ParseChatCommand("[19:05:00 INFO]: <RegularPlayer> !reskin OtherGuy")
+	if !ok || p != "RegularPlayer" || cmd != "reskin" || arg != "" {
+		t.Fatalf("expected self-only !reskin parse dropping target arg, got ok=%v p=%q cmd=%q arg=%q", ok, p, cmd, arg)
+	}
+
+	store, err := storage.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := models.ServerInstance{
+		ID:        "srv-reskin",
+		Engine:    models.EnginePaper,
+		MCVersion: "1.21.4",
+		Path:      t.TempDir(),
+		ChatCommands: &models.ChatCommandsConfig{
+			Enabled:   false, // Even with OP chat commands off, everyone can use !reskin!
+			RequireOP: true,
+		},
+	}
+	_ = store.SaveInstance(inst)
+
+	mgr := NewManager(store)
+	rec := &recordingWriteCloser{}
+	stopCh := make(chan struct{})
+	mgr.mu.Lock()
+	mgr.procs[inst.ID] = &runningProc{stdin: rec, stopCh: stopCh}
+	mgr.mu.Unlock()
+	t.Cleanup(func() { close(stopCh) })
+
+	var mu sync.Mutex
+	var calledPlayers []string
+	mgr.SetOnPlayerReskin(func(s models.ServerInstance, playerName string) (string, error) {
+		mu.Lock()
+		calledPlayers = append(calledPlayers, playerName)
+		mu.Unlock()
+		if playerName == "NoSkinPlayer" {
+			return "", ErrNoAssignedSkin
+		}
+		return "tensura_rimuru", nil
+	})
+
+	// Non-OP player executes !reskin (attempting argument should still only target issuer)
+	mgr.processLineEvents(inst.ID, "[19:05:01 INFO]: <RegularPlayer> !reskin SomeoneElse")
+	// Second immediate call by SAME player should be skipped by 5s per-player cooldown
+	mgr.processLineEvents(inst.ID, "[19:05:02 INFO]: <RegularPlayer> !reskin")
+	// Different player in same second must NOT be blocked
+	mgr.processLineEvents(inst.ID, "[19:05:02 INFO]: <NoSkinPlayer> !reskin")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(calledPlayers)
+		mu.Unlock()
+		if n >= 2 && strings.Contains(strings.Join(rec.Snapshot(), "\n"), "tellraw NoSkinPlayer") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	mu.Lock()
+	gotCalls := append([]string(nil), calledPlayers...)
+	mu.Unlock()
+	counts := map[string]int{}
+	for _, c := range gotCalls {
+		counts[c]++
+	}
+	if len(gotCalls) != 2 || counts["RegularPlayer"] != 1 || counts["NoSkinPlayer"] != 1 {
+		t.Fatalf("unexpected reskin calls: %v", gotCalls)
+	}
+	joined := strings.Join(rec.Snapshot(), "\n")
+	if !strings.Contains(joined, "tellraw RegularPlayer") || !strings.Contains(joined, "tensura_rimuru") {
+		t.Fatalf("expected private tellraw success to RegularPlayer, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "tellraw NoSkinPlayer") {
+		t.Fatalf("expected private tellraw warning to NoSkinPlayer, got:\n%s", joined)
 	}
 }
 

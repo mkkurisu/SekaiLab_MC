@@ -118,6 +118,8 @@ type AppConfig struct {
 	RemoteEnabled          bool   `json:"remoteEnabled"`
 	PairingToken           string `json:"pairingToken"`
 	Language               string `json:"language"`
+	SystemLanguage         string `json:"systemLanguage,omitempty"`
+	ArchiveDir             string `json:"archiveDir,omitempty"`
 	JavaPath               string `json:"javaPath,omitempty"`
 	PlayitAutoStart        bool   `json:"playitAutoStart"`
 	CurseForgeAPIKey       string `json:"curseforgeApiKey,omitempty"`
@@ -189,9 +191,11 @@ type SystemOverview struct {
 	DiskTotalGB   float64 `json:"diskTotalGB"`
 	DiskFreeGB    float64 `json:"diskFreeGB"`
 	JavaDetected  bool    `json:"javaDetected"`
-	JavaVersion   string  `json:"javaVersion"`
-	JavaPath      string  `json:"javaPath"`
-	LocalIP       string  `json:"localIP"`
+	JavaVersion    string  `json:"javaVersion"`
+	JavaPath       string  `json:"javaPath"`
+	LocalIP        string  `json:"localIP"`
+	SystemLanguage string  `json:"systemLanguage,omitempty"`
+	ArchiveDir     string  `json:"archiveDir,omitempty"`
 }
 
 type DepsEnsureStatus struct {

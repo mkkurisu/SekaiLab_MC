@@ -14,9 +14,9 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { apiFetch, formatBytes } from '../lib/api';
+import { apiFetch, formatBytes, pollPackageJob, triggerPackageDownload, uploadFormDataWithProgress } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
-import { AddonInstallResult, AppConfig, InstalledAddon, ModrinthHit, ModrinthSearchResult, ServerInstance } from '../types';
+import { AddonInstallResult, AppConfig, InstalledAddon, ModrinthHit, ModrinthSearchResult, PackageJobStatus, ServerInstance } from '../types';
 
 type StoreSource = 'modrinth' | 'hangar' | 'spiget' | 'curseforge' | 'url';
 
@@ -75,6 +75,8 @@ export const AddonsPage: React.FC<Props> = ({ server, config, lang }) => {
   const [installingUrl, setInstallingUrl] = useState(false);
   const [installed, setInstalled] = useState<InstalledAddon[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [tplBusy, setTplBusy] = useState(false);
+  const [tplJob, setTplJob] = useState<PackageJobStatus | null>(null);
   const [statusBanner, setStatusBanner] = useState<StatusBannerState | null>(null);
   const [needsRestart, setNeedsRestart] = useState(false);
   const skipAutoSearchRef = useRef(false);
@@ -292,6 +294,79 @@ export const AddonsPage: React.FC<Props> = ({ server, config, lang }) => {
     }
   };
 
+  const handleExportSLTP = async () => {
+    if (!server) return;
+    setTplBusy(true);
+    setStatusBanner(null);
+    setTplJob(null);
+    try {
+      const started = await apiFetch<PackageJobStatus>(`/api/servers/${server.id}/packages/export`, {
+        method: 'POST',
+        body: JSON.stringify({ type: 'sltp' }),
+      });
+      setTplJob(started);
+      const done = await pollPackageJob(started.id, (j) => setTplJob(j));
+      setTplJob(done);
+      setStatusBanner({
+        type: 'success',
+        message: `${t.sltpDoneMsg} ${done.filename || ''}`,
+      });
+    } catch (e: unknown) {
+      setStatusBanner({
+        type: 'error',
+        message: `${t.errorPrefix} ${e instanceof Error ? e.message : t.uploadFailed}`,
+      });
+    } finally {
+      setTplBusy(false);
+    }
+  };
+
+  const handleImportSLTP = async (file: File) => {
+    if (!server) return;
+    setTplBusy(true);
+    setStatusBanner(null);
+    setTplJob(null);
+    try {
+      const fd = new FormData();
+      fd.append('targetServerId', server.id);
+      fd.append('file', file);
+      const started = await uploadFormDataWithProgress<PackageJobStatus>('/api/packages/import', fd, (upPct) => {
+        setTplJob({
+          id: 'uploading',
+          kind: 'import',
+          packageType: 'sltp',
+          phase: 'scanning',
+          percent: Math.round(upPct * 0.45),
+          processedBytes: 0,
+          totalBytes: file.size,
+          processedFiles: 0,
+          totalFiles: 0,
+          done: false,
+          updatedAt: new Date().toISOString(),
+        });
+      });
+      setTplJob(started);
+      const done = await pollPackageJob(started.id, (j) => setTplJob({ ...j, percent: 45 + Math.round((j.percent || 0) * 0.55) }));
+      setTplJob(done);
+      setStatusBanner({
+        type: 'success',
+        message: `${t.uploadedMsg} ${file.name}`,
+      });
+      if (server.status === 'online' || server.status === 'starting') {
+        setNeedsRestart(true);
+      }
+      await loadInstalled();
+      setTab('installed');
+    } catch (e: unknown) {
+      setStatusBanner({
+        type: 'error',
+        message: `${t.uploadErrorPrefix} ${e instanceof Error ? e.message : t.uploadFailed}`,
+      });
+    } finally {
+      setTplBusy(false);
+    }
+  };
+
   const toggleAddon = async (path: string) => {
     if (!server) return;
     setStatusBanner(null);
@@ -383,21 +458,82 @@ export const AddonsPage: React.FC<Props> = ({ server, config, lang }) => {
           </button>
         </div>
 
-        <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20">
-          {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-          <span>{uploadLabel}</span>
-          <input
-            type="file"
-            className="hidden"
-            accept={uploadAccept}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleUpload(f);
-              e.target.value = '';
-            }}
-          />
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={tplBusy}
+            onClick={() => void handleExportSLTP()}
+            className="flex items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-45"
+          >
+            {tplBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Package className="h-3.5 w-3.5" />}
+            <span>{t.exportSltpBtn}</span>
+          </button>
+          <label
+            className={`flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 ${
+              tplBusy || server.status === 'online' || server.status === 'starting' ? 'pointer-events-none opacity-45' : ''
+            }`}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>{t.importSltpBtn}</span>
+            <input
+              type="file"
+              className="hidden"
+              accept=".sltp,.zip"
+              disabled={tplBusy || server.status === 'online' || server.status === 'starting'}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) void handleImportSLTP(f);
+              }}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20">
+            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            <span>{uploadLabel}</span>
+            <input
+              type="file"
+              className="hidden"
+              accept={uploadAccept}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleUpload(f);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
       </div>
+
+      {tplJob && (
+        <div className="glass-card rounded-2xl border border-violet-500/30 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-violet-200">
+              .SLTP {tplJob.filename || ''} ({tplJob.phase})
+            </span>
+            <div className="flex items-center gap-2">
+              {tplJob.totalBytes > 0 && (
+                <span className="font-mono text-[11px] text-slate-400">
+                  {formatBytes(tplJob.processedBytes)} / {formatBytes(tplJob.totalBytes)}
+                </span>
+              )}
+              <span className="font-mono font-bold text-white">{tplJob.percent}%</span>
+              {tplJob.done && !tplJob.error && tplJob.kind === 'export' && (
+                <button
+                  type="button"
+                  onClick={() => triggerPackageDownload(tplJob.id, tplJob.filename)}
+                  className="flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:brightness-110"
+                >
+                  <Download className="h-3 w-3" />
+                  {t.exportSltpBtn}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
+            <div className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all" style={{ width: `${tplJob.percent}%` }} />
+          </div>
+        </div>
+      )}
 
       {!supportsStoreSearch && (
         <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-3 text-xs text-cyan-200">

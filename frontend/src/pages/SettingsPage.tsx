@@ -8,6 +8,7 @@ import {
   Clock,
   Cpu,
   Download,
+  FolderOpen,
   Globe2,
   KeyRound,
   Languages,
@@ -15,6 +16,7 @@ import {
   Loader2,
   MessageSquare,
   Moon,
+  Package,
   PowerOff,
   RefreshCw,
   Save,
@@ -24,11 +26,12 @@ import {
   Sliders,
   Smartphone,
   Trash2,
+  Upload,
   Zap,
 } from 'lucide-react';
-import { apiFetch, getAndroidBridge, getRemoteConnection } from '../lib/api';
+import { apiFetch, formatBytes, getAndroidBridge, getRemoteConnection, pollPackageJob, triggerPackageDownload, uploadFormDataWithProgress } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
-import { AppConfig, BackupInfo, JVMPreset, ServerInstance, SystemOverview } from '../types';
+import { AppConfig, ArchiveInfo, BackupInfo, JVMPreset, PackageJobStatus, PackageType, ServerInstance, SystemOverview } from '../types';
 import { RemoteConnectPage } from './RemoteConnectPage';
 
 type SettingsSection = 'menu' | 'server' | 'language' | 'remote' | 'app' | 'updates';
@@ -98,6 +101,9 @@ export const SettingsPage: React.FC<Props> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [updatesChecked, setUpdatesChecked] = useState(false);
+  const [archiveInfo, setArchiveInfo] = useState<ArchiveInfo | null>(null);
+  const [pkgBusy, setPkgBusy] = useState(false);
+  const [pkgJob, setPkgJob] = useState<PackageJobStatus | null>(null);
   const [msg, setMsg] = useState<StatusMessage | null>(null);
 
   useEffect(() => {
@@ -105,8 +111,15 @@ export const SettingsPage: React.FC<Props> = ({
   }, [config?.curseforgeApiKey]);
 
   useEffect(() => {
+    if (section === 'app' || section === 'server') {
+      apiFetch<ArchiveInfo>('/api/archive/info').then(setArchiveInfo).catch(() => {});
+    }
+  }, [section]);
+
+  useEffect(() => {
     setSection('menu');
     setConfirmDelete(false);
+    setPkgJob(null);
     setMsg(null);
   }, [resetKey]);
 
@@ -679,6 +692,76 @@ export const SettingsPage: React.FC<Props> = ({
               <div className="text-[10px] uppercase tracking-wider text-slate-400">{t.appApiPortLabel}</div>
               <div className="mt-1 font-mono text-xs font-semibold text-emerald-300">{config?.apiPort || 25580}</div>
             </div>
+          </div>
+        </div>
+
+        {/* OS Archive & Fixed System Language Card */}
+        <div className="glass-card rounded-2xl p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-base font-bold text-white">
+                <FolderOpen className="h-4 w-4 text-emerald-400" />
+                {t.archiveTitle}
+              </h3>
+              <p className="mt-1 text-xs text-slate-400">{t.archiveDesc}</p>
+            </div>
+            {!androidBridge && archiveInfo?.platformMode !== 'android' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch('/api/archive/open', { method: 'POST', body: JSON.stringify({ category: '' }) });
+                  } catch (e: unknown) {
+                    setMsg({ type: 'error', text: e instanceof Error ? e.message : t.catAppTitle });
+                  }
+                }}
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {t.portableOpenFolderBtn}
+              </button>
+            )}
+          </div>
+
+          <div className="mt-4 space-y-2.5 text-xs">
+            <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">{t.portableSavedAt}</div>
+              <div className="mt-1 break-all font-mono text-xs text-cyan-300">
+                {archiveInfo?.dirs.root || system?.archiveDir || '...'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-300">{t.archiveSystemLangLabel}</span>
+                <span className="rounded-full border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-200">
+                  {(archiveInfo?.systemLanguage || config?.systemLanguage || system?.systemLanguage || lang).toUpperCase()}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">{t.archiveSystemLangHint}</p>
+            </div>
+
+            {archiveInfo?.dirs && (
+              <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
+                <div className="mb-1.5 text-[10px] uppercase tracking-wider text-slate-400">{t.archiveSubfoldersLabel}</div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-slate-300">
+                  {[
+                    archiveInfo.dirs.servers,
+                    archiveInfo.dirs.worlds,
+                    archiveInfo.dirs.templates,
+                    archiveInfo.dirs.mods,
+                    archiveInfo.dirs.skins,
+                  ].map((dirPath) => {
+                    const seg = dirPath.split(/[\\/]/).filter(Boolean).pop() || dirPath;
+                    return (
+                      <span key={dirPath} className="rounded-lg border border-white/10 bg-white/5 px-2 py-0.5">
+                        {seg}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1329,6 +1412,178 @@ export const SettingsPage: React.FC<Props> = ({
             );
           })}
         </div>
+      </div>
+
+      {/* Portable Packages (.slsf / .slwp / .sltp) */}
+      <div className="glass-card rounded-2xl p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="flex items-center gap-2 text-base font-bold text-white">
+              <Package className="h-4 w-4 text-violet-400" />
+              {t.portableTitle}
+            </h4>
+            <p className="mt-1 text-xs text-slate-400">{t.portableDesc}</p>
+          </div>
+          {!androidBridge && archiveInfo?.platformMode !== 'android' && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await apiFetch('/api/archive/open', { method: 'POST', body: JSON.stringify({ category: 'servers' }) });
+                } catch {
+                  // ignore
+                }
+              }}
+              className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {t.portableOpenFolderBtn}
+            </button>
+          )}
+        </div>
+
+        {(server.status === 'online' || server.status === 'starting') && (
+          <div className="mt-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            {t.portableStopFirstHint}
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {(['slsf', 'slwp', 'sltp'] as PackageType[]).map((pkgType) => {
+            const label = pkgType === 'slsf' ? t.exportSlsfBtn : pkgType === 'slwp' ? t.exportSlwpBtn : t.exportSltpBtn;
+            const disabled =
+              pkgBusy ||
+              ((pkgType === 'slsf' || pkgType === 'slwp') && (server.status === 'online' || server.status === 'starting'));
+            return (
+              <button
+                key={pkgType}
+                type="button"
+                disabled={disabled}
+                onClick={async () => {
+                  setPkgBusy(true);
+                  setMsg(null);
+                  setPkgJob(null);
+                  try {
+                    const started = await apiFetch<PackageJobStatus>(`/api/servers/${server.id}/packages/export`, {
+                      method: 'POST',
+                      body: JSON.stringify({ type: pkgType, worldName: server.activeWorld }),
+                    });
+                    setPkgJob(started);
+                    const done = await pollPackageJob(started.id, (j) => setPkgJob(j));
+                    setPkgJob(done);
+                    setMsg({ type: 'success', text: `${t.portableSavedAt} ${done.outputPath || done.filename || ''}` });
+                  } catch (e: unknown) {
+                    setMsg({ type: 'error', text: e instanceof Error ? e.message : t.portableWorking });
+                  } finally {
+                    setPkgBusy(false);
+                  }
+                }}
+                className="flex items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-45"
+              >
+                {pkgBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Archive className="h-3.5 w-3.5" />}
+                {label}
+              </button>
+            );
+          })}
+
+          {(['slwp', 'sltp'] as PackageType[]).map((impType) => {
+            const label = impType === 'slwp' ? t.importSlwpBtn : t.importSltpBtn;
+            const disabled = pkgBusy || server.status === 'online' || server.status === 'starting';
+            return (
+              <label
+                key={impType}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 ${
+                  disabled ? 'pointer-events-none opacity-45' : ''
+                }`}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{label}</span>
+                <input
+                  type="file"
+                  className="hidden"
+                  accept={impType === 'slwp' ? '.slwp,.zip' : '.sltp,.zip'}
+                  disabled={disabled}
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    setPkgBusy(true);
+                    setMsg(null);
+                    setPkgJob(null);
+                    try {
+                      const fd = new FormData();
+                      fd.append('targetServerId', server.id);
+                      fd.append('file', f);
+                      const started = await uploadFormDataWithProgress<PackageJobStatus>('/api/packages/import', fd, (upPct) => {
+                        setPkgJob({
+                          id: 'uploading',
+                          kind: 'import',
+                          packageType: impType,
+                          phase: 'scanning',
+                          percent: Math.round(upPct * 0.45),
+                          processedBytes: 0,
+                          totalBytes: f.size,
+                          processedFiles: 0,
+                          totalFiles: 0,
+                          done: false,
+                          updatedAt: new Date().toISOString(),
+                        });
+                      });
+                      setPkgJob(started);
+                      const done = await pollPackageJob(started.id, (j) => setPkgJob({ ...j, percent: 45 + Math.round((j.percent || 0) * 0.55) }));
+                      setPkgJob(done);
+                      setMsg({ type: 'success', text: `${done.serverName || f.name}` });
+                      onRefresh();
+                    } catch (err: unknown) {
+                      setMsg({ type: 'error', text: err instanceof Error ? err.message : t.portableWorking });
+                    } finally {
+                      setPkgBusy(false);
+                    }
+                  }}
+                />
+              </label>
+            );
+          })}
+        </div>
+
+        {pkgJob && (
+          <div className="mt-4 space-y-2 rounded-2xl border border-white/10 bg-slate-950/65 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-mono font-semibold text-cyan-200">
+                .{pkgJob.packageType} • {pkgJob.phase} {pkgJob.filename ? `(${pkgJob.filename})` : ''}
+              </span>
+              <div className="flex items-center gap-2">
+                {pkgJob.totalBytes > 0 && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {formatBytes(pkgJob.processedBytes)} / {formatBytes(pkgJob.totalBytes)}
+                  </span>
+                )}
+                <span className="font-mono font-bold text-white">{pkgJob.percent}%</span>
+                {pkgJob.done && !pkgJob.error && pkgJob.kind === 'export' && (
+                  <button
+                    type="button"
+                    onClick={() => triggerPackageDownload(pkgJob.id, pkgJob.filename)}
+                    className="flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:brightness-110"
+                  >
+                    <Download className="h-3 w-3" />
+                    {t.portableDownloadBtn}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all duration-200"
+                style={{ width: `${pkgJob.percent}%` }}
+              />
+            </div>
+            {pkgJob.outputPath && pkgJob.done && !pkgJob.error && (
+              <div className="break-all font-mono text-[10px] text-slate-400">
+                {t.portableSavedAt} {pkgJob.outputPath}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Danger Zone */}

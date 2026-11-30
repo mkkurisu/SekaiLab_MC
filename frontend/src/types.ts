@@ -88,6 +88,8 @@ export interface AppConfig {
   remoteEnabled: boolean;
   pairingToken: string;
   language: 'tr' | 'en';
+  systemLanguage?: 'tr' | 'en';
+  archiveDir?: string;
   javaPath?: string;
   playitAutoStart: boolean;
   curseforgeApiKey?: string;
@@ -144,6 +146,48 @@ export interface SystemOverview {
   javaVersion: string;
   javaPath: string;
   localIP: string;
+  systemLanguage?: 'tr' | 'en' | string;
+  archiveDir?: string;
+}
+
+export type PackageType = 'slsf' | 'slwp' | 'sltp';
+
+export interface ArchiveSubdirs {
+  root: string;
+  mods: string;
+  skins: string;
+  servers: string;
+  worlds: string;
+  templates: string;
+}
+
+export interface ArchiveInfo {
+  systemLanguage: 'tr' | 'en' | string;
+  platformMode: string;
+  dirs: ArchiveSubdirs;
+}
+
+export interface PackageJobStatus {
+  id: string;
+  kind: 'export' | 'import' | string;
+  packageType: PackageType | string;
+  phase: 'scanning' | 'packing' | 'extracting' | 'finalizing' | 'done' | 'error' | string;
+  percent: number;
+  processedBytes: number;
+  totalBytes: number;
+  processedFiles: number;
+  totalFiles: number;
+  currentFile?: string;
+  filename?: string;
+  outputPath?: string;
+  serverId?: string;
+  serverName?: string;
+  engineAdaptedFrom?: string;
+  engineAdaptedTo?: string;
+  warnings?: string[];
+  error?: string;
+  done: boolean;
+  updatedAt: string;
 }
 
 export interface EngineDescriptor {

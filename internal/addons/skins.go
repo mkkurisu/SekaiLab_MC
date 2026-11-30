@@ -542,7 +542,12 @@ func LookupAssignedSkin(serverDir, playerName string) string {
 	if a, ok := m[strings.ToLower(clean)]; ok {
 		return a.SkinName
 	}
-	if !strings.HasPrefix(clean, ".") {
+	if strings.HasPrefix(clean, ".") {
+		stripped := strings.TrimPrefix(clean, ".")
+		if a, ok := m[strings.ToLower(stripped)]; ok {
+			return a.SkinName
+		}
+	} else {
 		if a, ok := m[strings.ToLower("."+clean)]; ok {
 			return a.SkinName
 		}

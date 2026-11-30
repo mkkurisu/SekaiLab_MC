@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +14,10 @@ import (
 	"github.com/mkkurisu/sekailab-mc/internal/models"
 )
 
-const chatCommandCooldown = 3 * time.Second
+const (
+	chatCommandCooldown = 3 * time.Second
+	reskinCooldown      = 5 * time.Second
+)
 
 var (
 	logTimestampPrefixRe = regexp.MustCompile(`^(?:\[\d{2,4}[-/:]\d{2}[-/:]\d{2}(?:[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)?(?:\s+[A-Z]+)?\]:?|\[\d{2}:\d{2}:\d{2}\]:?)\s*`)
@@ -117,6 +121,8 @@ func parseBangCommand(msg string) (cmd, arg string, ok bool) {
 			return "weather", strings.ToLower(strings.TrimSpace(rest)), true
 		case "kaydet", "save":
 			return "save", "", true
+		case "reskin":
+			return "reskin", "", true
 		default:
 			return "", "", false
 		}
@@ -144,6 +150,9 @@ func parseBangCommand(msg string) (cmd, arg string, ok bool) {
 		return "weather", strings.ToLower(strings.TrimSpace(rest)), true
 	case "!kaydet", "!save":
 		return "save", "", true
+	case "!reskin":
+		// Always target only the issuing player; ignore any arguments.
+		return "reskin", "", true
 	default:
 		return "", "", false
 	}
@@ -252,11 +261,39 @@ func (m *Manager) maybeDispatchChatCommand(id, line string) {
 		return
 	}
 	inst, err := m.store.GetInstance(id)
-	if err != nil || !IsPlayerAuthorizedForChatCmd(inst, player) {
+	if err != nil {
 		return
 	}
 
 	now := time.Now()
+	if cmd == "reskin" {
+		if !inst.CustomSkinsAllowed() {
+			return
+		}
+		key := strings.ToLower(strings.TrimSpace(player))
+		m.mu.Lock()
+		proc, running := m.procs[id]
+		if !running || proc.stopping {
+			m.mu.Unlock()
+			return
+		}
+		if proc.lastReskinAt == nil {
+			proc.lastReskinAt = make(map[string]time.Time)
+		}
+		if prev, exists := proc.lastReskinAt[key]; exists && now.Sub(prev) < reskinCooldown {
+			m.mu.Unlock()
+			return
+		}
+		proc.lastReskinAt[key] = now
+		m.mu.Unlock()
+		go m.executeChatCommand(id, player, cmd, "")
+		return
+	}
+
+	if !IsPlayerAuthorizedForChatCmd(inst, player) {
+		return
+	}
+
 	m.mu.Lock()
 	proc, running := m.procs[id]
 	if !running || proc.stopping {
@@ -363,6 +400,52 @@ func (m *Manager) executeChatCommand(id, player, cmd, arg string) {
 			_ = m.SendCommand(id, "save-all")
 		}
 		_ = m.SendCommand(id, "say "+Tr("[SekaiLab] Dunya diske kaydedildi.", "[SekaiLab] World saved to disk."))
+
+	case "reskin":
+		inst, err := m.store.GetInstance(id)
+		if err != nil {
+			return
+		}
+		m.mu.Lock()
+		reskinFn := m.onPlayerReskin
+		m.mu.Unlock()
+		if reskinFn == nil {
+			_ = m.SendCommand(id, BuildPrivateNoticeCommand(inst, player, Tr(
+				"[SekaiLab] Skin yenileme modulu hazir degil.",
+				"[SekaiLab] Skin re-apply module is not configured.",
+			), "red"))
+			return
+		}
+		skinName, rErr := reskinFn(inst, player)
+		if rErr != nil {
+			switch {
+			case errors.Is(rErr, ErrNoAssignedSkin):
+				_ = m.SendCommand(id, BuildPrivateNoticeCommand(inst, player, Tr(
+					"[SekaiLab] Senin icin atanmis ozel bir skin bulunamadi.",
+					"[SekaiLab] No custom skin is assigned to you.",
+				), "yellow"))
+			case errors.Is(rErr, ErrSkinsRestorerMissing):
+				_ = m.SendCommand(id, BuildPrivateNoticeCommand(inst, player, Tr(
+					"[SekaiLab] SkinsRestorer eklentisi kurulu veya yuklu degil.",
+					"[SekaiLab] SkinsRestorer plugin is not installed.",
+				), "gold"))
+			case errors.Is(rErr, ErrReskinUnsupported):
+				_ = m.SendCommand(id, BuildPrivateNoticeCommand(inst, player, Tr(
+					"[SekaiLab] !reskin yalnizca Java / Cross-Play sunucularinda desteklenir.",
+					"[SekaiLab] !reskin is only supported on Java / Cross-Play servers.",
+				), "gold"))
+			default:
+				_ = m.SendCommand(id, BuildPrivateNoticeCommand(inst, player, fmt.Sprintf(
+					Tr("[SekaiLab] Skin yeniden atanamadi: %v", "[SekaiLab] Failed to re-apply skin: %v"),
+					rErr,
+				), "red"))
+			}
+			return
+		}
+		_ = m.SendCommand(id, BuildPrivateNoticeCommand(inst, player, fmt.Sprintf(
+			Tr("[SekaiLab] Skinin yeniden atandi: %s", "[SekaiLab] Your skin has been re-applied: %s"),
+			skinName,
+		), "green"))
 	}
 }
 
@@ -381,6 +464,33 @@ var opHelpChips = []opHelpChip{
 	{Label: "!saat", Suggest: "!saat sabah", Color: "yellow", TipTR: "sabah | ogle | aksam | gece", TipEN: "day | noon | sunset | night"},
 	{Label: "!hava", Suggest: "!hava acik", Color: "blue", TipTR: "acik | yagmur | firtina", TipEN: "clear | rain | thunder"},
 	{Label: "!kaydet", Suggest: "!kaydet", Color: "gold", TipTR: "Dünyayı hemen diske yaz", TipEN: "Flush world to disk now"},
+	{Label: "!reskin", Suggest: "!reskin", Color: "green", TipTR: "Kendi atanmış skinini yeniden uygula (tüm oyuncular)", TipEN: "Re-apply your own assigned skin (everyone)"},
+}
+
+// BuildPrivateNoticeCommand sends a private formatted message to a single player via tellraw (or say on PNX).
+func BuildPrivateNoticeCommand(inst models.ServerInstance, playerName, message, color string) string {
+	target := strings.TrimSpace(playerName)
+	if target == "" {
+		target = "@a"
+	} else if strings.ContainsAny(target, " \t") {
+		target = `"` + strings.ReplaceAll(target, `"`, `\"`) + `"`
+	}
+	if inst.Engine == models.EnginePowerNukkitX {
+		return "say " + message
+	}
+	if inst.Engine == models.EngineBDS {
+		raw, _ := json.Marshal(map[string]any{
+			"rawtext": []map[string]string{{"text": message}},
+		})
+		return fmt.Sprintf("tellraw %s %s", target, string(raw))
+	}
+	if color == "" {
+		color = "green"
+	}
+	raw, _ := json.Marshal([]map[string]any{
+		{"text": message, "color": color},
+	})
+	return fmt.Sprintf("tellraw %s %s", target, string(raw))
 }
 
 // BuildOPHelpTellrawCommand constructs a private clickable tellraw command bar (1.21.5+ SNBT / legacy JSON / BDS rawtext)
@@ -394,16 +504,16 @@ func BuildOPHelpTellrawCommand(inst models.ServerInstance, playerName string) st
 	}
 	if inst.Engine == models.EnginePowerNukkitX {
 		return "say " + Tr(
-			"[SekaiLab OP] Komutlar: !durum | !yedek | !zaman <isim> | !saat sabah/gece | !hava acik/yagmur | !kaydet",
-			"[SekaiLab OP] Commands: !status | !backup | !worldline <name> | !time day/night | !weather clear/rain | !save",
+			"[SekaiLab OP] Komutlar: !durum | !yedek | !zaman <isim> | !saat sabah/gece | !hava acik/yagmur | !kaydet | !reskin",
+			"[SekaiLab OP] Commands: !status | !backup | !worldline <name> | !time day/night | !weather clear/rain | !save | !reskin",
 		)
 	}
 	if inst.Engine == models.EngineBDS {
 		raw, _ := json.Marshal(map[string]any{
 			"rawtext": []map[string]string{
 				{"text": Tr(
-					"§6[SekaiLab OP] §fKomutlar: §b!durum §7| §a!yedek §7| §d!zaman <ad> §7| §e!saat sabah/gece §7| §9!hava acik/yagmur §7| §6!kaydet",
-					"§6[SekaiLab OP] §fCommands: §b!status §7| §a!backup §7| §d!worldline <name> | §e!time day/night §7| §9!weather clear/rain §7| §6!save",
+					"§6[SekaiLab OP] §fKomutlar: §b!durum §7| §a!yedek §7| §d!zaman <ad> §7| §e!saat sabah/gece §7| §9!hava acik/yagmur §7| §6!kaydet §7| §a!reskin",
+					"§6[SekaiLab OP] §fCommands: §b!status §7| §a!backup §7| §d!worldline <name> | §e!time day/night §7| §9!weather clear/rain §7| §6!save §7| §a!reskin",
 				)},
 			},
 		})

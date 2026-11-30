@@ -1,0 +1,6 @@
+name: SekaiLabChatHints
+version: 1.1.0
+main: io.github.mkkurisu.sekailabmc.SekaiLabChatHintsPlugin
+api-version: '1.19'
+author: mkkurisu
+description: Provides !reskin completion for all players and !sekai OP command completions.

@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Check, Cpu, Gamepad2, Globe2, Loader2, Layers, MapPin, Sparkles, Sprout, X } from 'lucide-react';
-import { apiFetch, getRemoteConnection } from '../lib/api';
+import { Check, Cpu, Gamepad2, Globe2, Loader2, Layers, MapPin, PackageOpen, Sparkles, Sprout, Upload, X } from 'lucide-react';
+import { apiFetch, formatBytes, getRemoteConnection, pollPackageJob, uploadFormDataWithProgress } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
 import { SEED_PRESETS } from '../lib/seeds';
-import { EngineDescriptor, EngineType, JVMPreset, ServerInstance } from '../types';
+import { EngineDescriptor, EngineType, JVMPreset, PackageJobStatus, ServerInstance } from '../types';
 
 interface Props {
   open: boolean;
@@ -40,6 +40,12 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
   const [allowCustomSkins, setAllowCustomSkins] = useState(true);
   const [eulaAccepted, setEulaAccepted] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [importingPkg, setImportingPkg] = useState(false);
+  const [importName, setImportName] = useState('');
+  const [importPct, setImportPct] = useState(0);
+  const [importStage, setImportStage] = useState('');
+  const [importJob, setImportJob] = useState<PackageJobStatus | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [error, setError] = useState('');
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -50,6 +56,12 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
     setStep(1);
     setWorldSeed('');
     setAutoPinSpawn(true);
+    setImportingPkg(false);
+    setImportName('');
+    setImportPct(0);
+    setImportStage('');
+    setImportJob(null);
+    setImportWarnings([]);
     setError('');
     if (engines.length > 0) return;
     apiFetch<EngineDescriptor[]>('/api/catalog/engines')
@@ -145,6 +157,60 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
     }
   };
 
+  const handleImportSLSF = async (file: File) => {
+    setImportingPkg(true);
+    setError('');
+    setImportWarnings([]);
+    setImportPct(2);
+    setImportStage(t.importServerUploading);
+    try {
+      const fd = new FormData();
+      if (importName.trim()) {
+        fd.append('name', importName.trim());
+      }
+      fd.append('file', file);
+
+      const started = await uploadFormDataWithProgress<PackageJobStatus>('/api/packages/import', fd, (upPct) => {
+        setImportPct(Math.max(3, Math.round(upPct * 0.45)));
+      });
+      setImportJob(started);
+      setImportStage(t.importServerExtracting);
+
+      const finished = await pollPackageJob(started.id, (job) => {
+        setImportJob(job);
+        const p = Math.max(45, Math.min(92, 45 + Math.round((job.percent || 0) * 0.47)));
+        setImportPct(p);
+      });
+      if (finished.warnings && finished.warnings.length > 0) {
+        setImportWarnings(finished.warnings);
+      }
+
+      if (finished.serverId) {
+        setImportStage(t.importServerInstallingEngine);
+        setImportPct(95);
+        try {
+          await apiFetch(`/api/servers/${finished.serverId}/install`, { method: 'POST' });
+        } catch {
+          // Offline or deferred runtime install: imported instance still appears in panel.
+        }
+        const list = await apiFetch<ServerInstance[]>('/api/servers');
+        const created = list.find((s) => s.id === finished.serverId);
+        setImportPct(100);
+        setImportStage(t.importServerDone);
+        if (created) {
+          onCreated(created);
+          if (!finished.warnings || finished.warnings.length === 0) {
+            onClose();
+          }
+        }
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : t.importServerErr);
+    } finally {
+      setImportingPkg(false);
+    }
+  };
+
   const handleSubmit = async () => {
     if (!name.trim()) {
       setError(t.errNameRequired);
@@ -207,6 +273,87 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
 
               {step === 1 && (
                 <div className="grid gap-3">
+                  {/* Top Priority: Portable .slsf Server Import */}
+                  <div className="rounded-2xl border border-violet-500/35 bg-gradient-to-br from-violet-500/15 via-slate-900/60 to-cyan-500/10 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="rounded-xl bg-violet-500/20 p-2.5 text-violet-300">
+                          <PackageOpen className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-white">{t.importServerTitle}</span>
+                            <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-violet-200">
+                              {t.importServerBadge}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs leading-relaxed text-slate-300">{t.importServerDesc}</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        disabled={importingPkg}
+                        value={importName}
+                        onChange={(e) => setImportName(e.target.value)}
+                        placeholder={t.importServerNamePlaceholder}
+                        className="min-w-[200px] flex-1 rounded-xl border border-white/15 bg-slate-950/75 px-3 py-2 text-xs text-white outline-none focus:border-violet-400 disabled:opacity-60"
+                      />
+                      <label
+                        className={`flex cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-violet-500 to-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-violet-500/20 hover:brightness-110 ${
+                          importingPkg ? 'pointer-events-none opacity-60' : ''
+                        }`}
+                      >
+                        {importingPkg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                        <span>{t.importServerBtn}</span>
+                        <input
+                          type="file"
+                          className="hidden"
+                          accept=".slsf,.zip"
+                          disabled={importingPkg}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (f) void handleImportSLSF(f);
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {(importingPkg || importPct > 0) && (
+                      <div className="mt-3 space-y-1.5 rounded-xl border border-white/10 bg-slate-950/70 p-3">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-cyan-200">{importStage}</span>
+                          <span className="font-mono font-bold text-white">{importPct}%</span>
+                        </div>
+                        <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all duration-200"
+                            style={{ width: `${importPct}%` }}
+                          />
+                        </div>
+                        {importJob && importJob.totalBytes > 0 && (
+                          <div className="flex items-center justify-between font-mono text-[10px] text-slate-400">
+                            <span className="truncate">{importJob.currentFile || importJob.filename || ''}</span>
+                            <span className="shrink-0">
+                              {formatBytes(importJob.processedBytes)} / {formatBytes(importJob.totalBytes)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {importWarnings.length > 0 && (
+                      <div className="mt-2.5 space-y-1 rounded-xl border border-amber-500/35 bg-amber-500/15 px-3 py-2 text-xs text-amber-200">
+                        {importWarnings.map((w, idx) => (
+                          <div key={idx}>{w}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
                   {[
                     {
                       id: 'crossplay' as ModeChoice,

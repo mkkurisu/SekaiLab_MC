@@ -1,3 +1,5 @@
+import type { PackageJobStatus } from '../types';
+
 export interface RemoteConnectionSettings {
   enabled: boolean;
   baseUrl: string;
@@ -365,4 +367,79 @@ export async function shareImageSafe(filename: string, input: Blob | string): Pr
     // cancelled or unsupported
   }
   return false;
+}
+
+export function uploadFormDataWithProgress<T>(
+  path: string,
+  formData: FormData,
+  onProgress: (pct: number) => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${getApiBaseUrl()}${path}`);
+    const remote = getRemoteConnection();
+    if (remote.enabled && remote.token) {
+      xhr.setRequestHeader('X-Sekai-Token', remote.token);
+    }
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress(Math.max(0, Math.min(100, Math.round((ev.loaded / ev.total) * 100))));
+      }
+    };
+    xhr.onload = () => {
+      const raw = xhr.responseText || '';
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve((raw ? JSON.parse(raw) : undefined) as T);
+        } catch (err) {
+          reject(err);
+        }
+        return;
+      }
+      let msg = `HTTP ${xhr.status}`;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.error) msg = parsed.error;
+      } catch {
+        // ignore parse error
+      }
+      reject(new Error(msg));
+    };
+    xhr.onerror = () => reject(new Error('Network upload error'));
+    xhr.onabort = () => reject(new Error('Upload aborted'));
+    xhr.send(formData);
+  });
+}
+
+export async function pollPackageJob(
+  jobId: string,
+  onUpdate?: (job: PackageJobStatus) => void,
+): Promise<PackageJobStatus> {
+  while (true) {
+    const job = await apiFetch<PackageJobStatus>(`/api/packages/jobs/${encodeURIComponent(jobId)}`);
+    onUpdate?.(job);
+    if (job.done) {
+      if (job.error) {
+        throw new Error(job.error);
+      }
+      return job;
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+}
+
+export function triggerPackageDownload(jobId: string, filename?: string): void {
+  const url = resolveApiMediaUrl(`/api/packages/jobs/${encodeURIComponent(jobId)}/download`);
+  const bridge = getAndroidBridge();
+  if (bridge?.openExternalUrl) {
+    openExternalUrl(url);
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = url;
+  if (filename) a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }

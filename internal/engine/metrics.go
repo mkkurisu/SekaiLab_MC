@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mkkurisu/sekailab-mc/internal/config"
 	"github.com/mkkurisu/sekailab-mc/internal/models"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -49,14 +50,16 @@ func ClearProcessMetrics(pid int32) {
 
 func CollectSystemOverview(dataDir string, javaInfo JavaInfo) models.SystemOverview {
 	ov := models.SystemOverview{
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		PlatformMode: DetectPlatformMode(),
-		CPUCores:     runtime.NumCPU(),
-		JavaDetected: javaInfo.Detected,
-		JavaVersion:  javaInfo.Version,
-		JavaPath:     javaInfo.Path,
-		LocalIP:      DetectLocalLANIP(),
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		PlatformMode:   DetectPlatformMode(),
+		CPUCores:       runtime.NumCPU(),
+		JavaDetected:   javaInfo.Detected,
+		JavaVersion:    javaInfo.Version,
+		JavaPath:       javaInfo.Path,
+		LocalIP:        DetectLocalLANIP(),
+		SystemLanguage: config.DetectSystemLanguage(),
+		ArchiveDir:     config.DefaultArchiveDir(),
 	}
 
 	if info, err := cpu.Info(); err == nil && len(info) > 0 {
