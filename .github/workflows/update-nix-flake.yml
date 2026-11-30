@@ -1,0 +1,112 @@
+name: Update Nix Flake from Latest Release
+
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check Latest GitHub Release .deb Asset
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REL_JSON=$(gh api "repos/${{ github.repository }}/releases/latest" 2>/dev/null || true)
+          if [ -z "$REL_JSON" ]; then
+            echo "No published GitHub Release found yet; keeping source build active."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          TAG=$(echo "$REL_JSON" | jq -r '.tag_name // empty')
+          DEB_URL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name | endswith("_amd64.deb") or endswith(".deb")) | .browser_download_url' | head -n1)
+          if [ -z "$TAG" ] || [ -z "$DEB_URL" ] || [ "$DEB_URL" = "null" ]; then
+            echo "Latest release has no amd64 .deb asset yet; keeping current nix/release.json."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          VER="${TAG#v}"
+          CUR_URL=$(jq -r '.debUrl // ""' nix/release.json)
+          CUR_VER=$(jq -r '.version // ""' nix/release.json)
+          if [ "$CUR_URL" = "$DEB_URL" ] && [ "$CUR_VER" = "$VER" ]; then
+            echo "nix/release.json already points to $TAG ($DEB_URL)."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          TMP_DEB=$(mktemp --suffix=.deb)
+          curl -fSL -o "$TMP_DEB" "$DEB_URL"
+          SRI_HASH="sha256-$(openssl dgst -sha256 -binary "$TMP_DEB" | openssl base64 -A)"
+          rm -f "$TMP_DEB"
+
+          jq -n \
+            --arg ver "$VER" \
+            --arg url "$DEB_URL" \
+            --arg hash "$SRI_HASH" \
+            '{version: $ver, useDeb: true, debUrl: $url, debHash: $hash}' > nix/release.json
+
+          echo "Updated nix/release.json for $TAG -> $SRI_HASH"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "deb_url=$DEB_URL" >> "$GITHUB_OUTPUT"
+          echo "deb_hash=$SRI_HASH" >> "$GITHUB_OUTPUT"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - uses: DeterminateSystems/nix-installer-action@main
+        if: steps.check_release.outputs.changed == 'true'
+
+      - name: Update flake.lock
+        if: steps.check_release.outputs.changed == 'true'
+        run: nix flake update
+
+      - name: Create or Update PR for Nix Flake Update
+        if: steps.check_release.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet -- nix/release.json flake.lock; then
+            echo "No effective changes to commit."
+            exit 0
+          fi
+
+          BRANCH="auto/nix-flake-update"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add nix/release.json flake.lock
+          git commit -m "nix: update flake and .deb target to v${{ steps.check_release.outputs.version }}"
+          git push --force-with-lease origin "$BRANCH"
+
+          cat > "${RUNNER_TEMP}/nix-pr-body.md" <<'EOF_PREFIX'
+Automatic NixOS Flake update for the latest GitHub Release:
+EOF_PREFIX
+          printf -- "- Tag: **%s**\n- DEB URL: %s\n- SRI Hash: \`%s\`\n- Updated \`nix/release.json\` (\`useDeb: true\`) and \`flake.lock\`.\n" \
+            "${{ steps.check_release.outputs.tag }}" \
+            "${{ steps.check_release.outputs.deb_url }}" \
+            "${{ steps.check_release.outputs.deb_hash }}" >> "${RUNNER_TEMP}/nix-pr-body.md"
+
+          if gh pr view "$BRANCH" >/dev/null 2>&1; then
+            gh pr edit "$BRANCH" \
+              --title "nix: update SekaiLab MC flake to ${{ steps.check_release.outputs.tag }}" \
+              --body-file "${RUNNER_TEMP}/nix-pr-body.md"
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "nix: update SekaiLab MC flake to ${{ steps.check_release.outputs.tag }}" \
+              --body-file "${RUNNER_TEMP}/nix-pr-body.md"
+          fi

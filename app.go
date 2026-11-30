@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"log"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/mkkurisu/sekailab-mc/internal/network"
 	"github.com/mkkurisu/sekailab-mc/internal/storage"
 	"github.com/mkkurisu/sekailab-mc/web"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type App struct {
@@ -93,6 +97,48 @@ func (a *App) GetAPIBaseURL() string {
 		return a.apiSrv.ActualURL()
 	}
 	return "http://127.0.0.1:25580"
+}
+
+// SaveImageFile opens a native OS Save dialog and writes decoded PNG bytes to disk.
+func (a *App) SaveImageFile(filename, base64Data string) (string, error) {
+	if a.ctx == nil {
+		return "", nil
+	}
+	cleanName := strings.Map(func(r rune) rune {
+		switch r {
+		case '\\', '/', ':', '*', '?', '"', '<', '>', '|', '\r', '\n':
+			return '_'
+		default:
+			return r
+		}
+	}, strings.TrimSpace(filepath.Base(filename)))
+	if cleanName == "" || cleanName == "." || cleanName == ".." {
+		cleanName = "sekailab-image.png"
+	}
+
+	rawB64 := strings.TrimSpace(base64Data)
+	if idx := strings.Index(rawB64, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(rawB64[:idx]), "data:") {
+		rawB64 = rawB64[idx+1:]
+	}
+	data, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil {
+		return "", err
+	}
+
+	destPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+		DefaultFilename: cleanName,
+		Title:           "Save Image / Görseli Kaydet",
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "PNG / Image (*.png)", Pattern: "*.png;*.jpg;*.jpeg;*.webp"},
+		},
+	})
+	if err != nil || strings.TrimSpace(destPath) == "" {
+		return "", err
+	}
+	if err := os.WriteFile(destPath, data, 0o644); err != nil {
+		return "", err
+	}
+	return destPath, nil
 }
 
 func createRuntimeServices(dataDir string) (*storage.Store, *engine.Manager, *network.PlayitManager, *api.Server, error) {

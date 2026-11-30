@@ -31,7 +31,7 @@ import { Lang, translations } from '../lib/i18n';
 import { AppConfig, BackupInfo, JVMPreset, ServerInstance, SystemOverview } from '../types';
 import { RemoteConnectPage } from './RemoteConnectPage';
 
-type SettingsSection = 'menu' | 'server' | 'language' | 'remote' | 'app';
+type SettingsSection = 'menu' | 'server' | 'language' | 'remote' | 'app' | 'updates';
 
 interface Props {
   server: ServerInstance | null;
@@ -97,6 +97,7 @@ export const SettingsPage: React.FC<Props> = ({
   const [installingJava, setInstallingJava] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [updatesChecked, setUpdatesChecked] = useState(false);
   const [msg, setMsg] = useState<StatusMessage | null>(null);
 
   useEffect(() => {
@@ -111,6 +112,7 @@ export const SettingsPage: React.FC<Props> = ({
 
   useEffect(() => {
     setConfirmDelete(false);
+    setUpdatesChecked(false);
   }, [server?.id, section]);
 
   const PROPERTY_FIELDS = [
@@ -468,6 +470,15 @@ export const SettingsPage: React.FC<Props> = ({
         icon: Sliders,
         iconBox: 'bg-amber-500/20 text-amber-300',
       },
+      {
+        id: 'updates' as SettingsSection,
+        title: t.catUpdatesTitle,
+        desc: t.catUpdatesDesc,
+        badge: t.updatesSoonBadge,
+        badgeTone: 'border-cyan-500/35 bg-cyan-500/15 text-cyan-200',
+        icon: RefreshCw,
+        iconBox: 'bg-cyan-500/20 text-cyan-300',
+      },
     ];
 
     return (
@@ -730,6 +741,76 @@ export const SettingsPage: React.FC<Props> = ({
             </div>
           </div>
         )}
+      </div>
+    );
+  }
+
+  if (section === 'updates') {
+    return (
+      <div className="mx-auto max-w-4xl space-y-5">
+        {renderBackHeader(t.updatesPageTitle, t.updatesPageSubtitle)}
+
+        <div className="glass-panel rounded-3xl border border-cyan-500/30 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="rounded-2xl bg-cyan-500/20 p-3 text-cyan-300">
+                <RefreshCw className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold text-white">{t.updatesPageTitle}</h3>
+                  <span className="rounded-full border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase text-cyan-200">
+                    {t.updatesSoonBadge}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-400">{t.updatesPageSubtitle}</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setUpdatesChecked(true)}
+              className="flex items-center gap-2 rounded-2xl border border-cyan-500/40 bg-cyan-500/15 px-4 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t.updatesCheckBtn}
+            </button>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-3.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">{t.updatesCurrentVerLabel}</div>
+              <div className="mt-1 font-mono text-sm font-bold text-white">v0.1.0-dev</div>
+            </div>
+            <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-3.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">{t.updatesChannelLabel}</div>
+              <div className="mt-1 font-mono text-xs font-semibold text-cyan-300">GitHub Releases (mkkurisu/SekaiLab_MC)</div>
+            </div>
+          </div>
+
+          <div
+            className={`mt-4 rounded-2xl border px-4 py-3 text-xs transition ${
+              updatesChecked
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-100'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            <div className="font-bold">
+              {t.updatesSoonBadge} — {t.updatesComingSoonBanner}
+            </div>
+            <p className="mt-1 text-[11px] opacity-90">{t.updatesRoadmapHint}</p>
+          </div>
+        </div>
+
+        <div className="glass-card rounded-2xl p-6">
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-slate-400" />
+            <h4 className="text-sm font-bold text-white">{t.updatesChangelogTitle}</h4>
+          </div>
+          <p className="mt-2 rounded-xl border border-white/10 bg-slate-950/50 px-4 py-3 text-xs text-slate-300">
+            {t.updatesChangelogEmpty}
+          </p>
+        </div>
       </div>
     );
   }

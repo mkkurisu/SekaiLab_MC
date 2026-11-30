@@ -25,12 +25,13 @@ const p2pRoomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 type p2pSignalMsg struct {
 	MsgID        string   `json:"msgId"`
-	Type         string   `json:"type"` // "join_req", "host_offer"
+	Type         string   `json:"type"` // "join_req", "host_offer", "relay_req", "relay_offer"
 	PeerID       string   `json:"peerId,omitempty"`
 	PeerName     string   `json:"peerName,omitempty"`
 	ServerName   string   `json:"serverName,omitempty"`
 	TargetPeerID string   `json:"targetPeerId,omitempty"`
 	Candidates   []string `json:"candidates,omitempty"`
+	RelayAddr    string   `json:"relayAddr,omitempty"`
 	NATType      string   `json:"natType,omitempty"`
 	PortDelta    int      `json:"portDelta,omitempty"`
 	JavaPort     int      `json:"javaPort,omitempty"`

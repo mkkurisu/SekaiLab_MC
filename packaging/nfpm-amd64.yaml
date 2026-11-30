@@ -1,0 +1,45 @@
+name: "sekailab-mc"
+arch: "amd64"
+platform: "linux"
+version: "${VERSION}"
+release: "1"
+section: "games"
+priority: "optional"
+maintainer: "mkkurisu <https://github.com/mkkurisu/SekaiLab_MC>"
+description: |
+  SekaiLab MC - Cross-platform Minecraft Java & Bedrock server manager.
+  Includes node-based Worldlines, direct QUIC P2P + TURN/Iroh/BYO VPS tunnels,
+  mod/plugin installers, and mobile remote companion control.
+homepage: "https://github.com/mkkurisu/SekaiLab_MC"
+license: "GPL-3.0-only"
+
+contents:
+  - src: build/bin/SekaiLab-MC-linux-amd64
+    dst: /usr/bin/sekailab-mc
+    file_info:
+      mode: 0755
+  - src: /usr/bin/sekailab-mc
+    dst: /usr/bin/SekaiLab-MC
+    type: symlink
+  - src: build/bin/sekailab-daemon-linux-amd64
+    dst: /usr/bin/sekailab-daemon
+    file_info:
+      mode: 0755
+  - src: packaging/sekailab-mc.desktop
+    dst: /usr/share/applications/sekailab-mc.desktop
+    file_info:
+      mode: 0644
+  - src: build/appicon.png
+    dst: /usr/share/icons/hicolor/512x512/apps/sekailab-mc.png
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    recommends:
+      - libgtk-3-0
+      - libwebkit2gtk-4.1-0
+  rpm:
+    recommends:
+      - gtk3
+      - webkit2gtk4.1

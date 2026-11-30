@@ -1,6 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, MessageSquare, Sparkles, X } from 'lucide-react';
-import { apiFetch, copyTextSafe, resolveApiMediaUrl } from '../lib/api';
+import { Check, Copy, Download, MessageSquare, Share2, Sparkles, X } from 'lucide-react';
+import {
+  apiFetch,
+  canShareImage,
+  copyImageSafe,
+  copyTextSafe,
+  resolveApiMediaUrl,
+  saveImageSafe,
+  shareImageSafe,
+} from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
 import { ServerInstance, WorldlineGraph, WorldlineNode } from '../types';
 
@@ -317,36 +325,60 @@ export const InviteCardModal: React.FC<Props> = ({
 
   if (!open) return null;
 
-  const downloadPng = () => {
+  const inviteFilename = () =>
+    `${server.name.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'sekailab'}-invite.png`;
+
+  const exportCanvasBlob = async (): Promise<{ blob: Blob; dataUrl: string } | null> => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const url = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${server.name.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'sekailab'}-invite.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    if (!canvas) return null;
+    const dataUrl = canvas.toDataURL('image/png');
+    const blob = await new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob(resolve, 'image/png');
+      } catch {
+        resolve(null);
+      }
+    });
+    if (blob) {
+      return { blob, dataUrl };
+    }
+    const base64 = dataUrl.split(',')[1] || '';
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { blob: new Blob([bytes], { type: 'image/png' }), dataUrl };
+  };
+
+  const downloadPng = async () => {
+    setNotice('');
+    const exported = await exportCanvasBlob();
+    if (!exported) return;
+    const result = await saveImageSafe(inviteFilename(), exported.blob);
+    if (result === 'saved') {
+      setNotice(ti.savedPngMsg);
+    }
   };
 
   const copyPng = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
     setNotice('');
-    try {
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-      const ClipItemCtor = (window as unknown as { ClipboardItem?: typeof ClipboardItem }).ClipboardItem;
-      if (blob && navigator.clipboard && 'write' in navigator.clipboard && ClipItemCtor) {
-        await navigator.clipboard.write([new ClipItemCtor({ 'image/png': blob })]);
-        setCopiedPng(true);
-        setTimeout(() => setCopiedPng(false), 2000);
-        return;
-      }
-    } catch {
-      // fall back to PNG download below
+    const exported = await exportCanvasBlob();
+    if (!exported) return;
+    const res = await copyImageSafe(inviteFilename(), exported.blob, exported.dataUrl);
+    if (res === 'copied') {
+      setCopiedPng(true);
+      setTimeout(() => setCopiedPng(false), 2000);
+      return;
     }
-    downloadPng();
-    setNotice(ti.clipboardUnsupported);
+    if (res === 'saved') {
+      setNotice(ti.clipboardUnsupported);
+    }
+  };
+
+  const sharePng = async () => {
+    setNotice('');
+    const exported = await exportCanvasBlob();
+    if (!exported) return;
+    await shareImageSafe(inviteFilename(), exported.blob);
   };
 
   const copyDiscordText = async () => {
@@ -421,12 +453,22 @@ export const InviteCardModal: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={downloadPng}
+            onClick={() => void downloadPng()}
             className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"
           >
             <Download className="h-3.5 w-3.5" />
             {ti.downloadPngBtn}
           </button>
+          {canShareImage() && (
+            <button
+              type="button"
+              onClick={() => void sharePng()}
+              className="flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              {ti.sharePngBtn}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void copyPng()}

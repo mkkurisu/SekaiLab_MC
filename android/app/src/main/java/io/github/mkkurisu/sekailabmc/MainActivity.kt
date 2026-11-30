@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -24,7 +25,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -33,6 +36,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var pendingSaveContent: String? = null
+    @Volatile private var pendingSaveImageBytes: ByteArray? = null
+
+    private val createPngLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri ->
+        val bytes = pendingSaveImageBytes
+        pendingSaveImageBytes = null
+        if (uri != null && bytes != null) {
+            Thread {
+                try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                    }
+                    runOnUiThread {
+                        val okMsg = if (JreManager.isEnglish()) "Image saved" else "Görsel kaydedildi"
+                        Toast.makeText(this@MainActivity, okMsg, Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        val errMsg = if (JreManager.isEnglish()) "Failed to save image: ${e.message}" else "Görsel kaydedilemedi: ${e.message}"
+                        Toast.makeText(this@MainActivity, errMsg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
 
     private val createDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -391,6 +420,104 @@ class MainActivity : AppCompatActivity() {
             }
             return true
         }
+
+        @JavascriptInterface
+        fun saveImageFile(filename: String, base64Data: String): Boolean {
+            return try {
+                val bytes = decodeBase64Payload(base64Data)
+                if (bytes.isEmpty()) return false
+                val sanitized = sanitizePngFilename(filename)
+                pendingSaveImageBytes = bytes
+                runOnUiThread {
+                    try {
+                        createPngLauncher.launch(sanitized)
+                    } catch (_: Exception) {
+                        pendingSaveImageBytes = null
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                pendingSaveImageBytes = null
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun copyImageToClipboard(filename: String, base64Data: String): Boolean {
+            return try {
+                val bytes = decodeBase64Payload(base64Data)
+                if (bytes.isEmpty()) return false
+                val uri = writeTempSharedImage(sanitizePngFilename(filename), bytes)
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = ClipData.newUri(contentResolver, "SekaiLab MC", uri)
+                cm.setPrimaryClip(clip)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun shareImageFile(filename: String, base64Data: String): Boolean {
+            return try {
+                val bytes = decodeBase64Payload(base64Data)
+                if (bytes.isEmpty()) return false
+                val uri = writeTempSharedImage(sanitizePngFilename(filename), bytes)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val title = if (JreManager.isEnglish()) "Share Image" else "Görseli Paylaş"
+                runOnUiThread {
+                    try {
+                        startActivity(Intent.createChooser(shareIntent, title))
+                    } catch (_: Exception) {
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun sanitizePngFilename(raw: String): String {
+        val clean = raw.replace(Regex("""[\\/:*?"<>|\r\n]+"""), "_").trim()
+        val base = clean.ifEmpty { "sekailab-image.png" }
+        return if (base.endsWith(".png", ignoreCase = true) ||
+            base.endsWith(".jpg", ignoreCase = true) ||
+            base.endsWith(".jpeg", ignoreCase = true) ||
+            base.endsWith(".webp", ignoreCase = true)
+        ) {
+            base
+        } else {
+            "$base.png"
+        }
+    }
+
+    private fun decodeBase64Payload(raw: String): ByteArray {
+        val trimmed = raw.trim()
+        val commaIdx = trimmed.indexOf(',')
+        val payload = if (commaIdx >= 0 && trimmed.substring(0, commaIdx).startsWith("data:", ignoreCase = true)) {
+            trimmed.substring(commaIdx + 1)
+        } else {
+            trimmed
+        }
+        return Base64.decode(payload, Base64.DEFAULT)
+    }
+
+    private fun writeTempSharedImage(filename: String, bytes: ByteArray): Uri {
+        val dir = File(cacheDir, "shared_images").apply { mkdirs() }
+        // Keep shared image cache tiny by pruning older temporary images
+        dir.listFiles()?.forEach { f ->
+            if (System.currentTimeMillis() - f.lastModified() > 30 * 60 * 1000L) {
+                f.delete()
+            }
+        }
+        val outFile = File(dir, filename)
+        outFile.writeBytes(bytes)
+        return FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
     }
 
     private fun openInAppBrowser(uri: Uri) {

@@ -52,6 +52,8 @@ type P2PHostOptions struct {
 	LocalBedrockPort int
 	WantJava         bool
 	WantBedrock      bool
+	TURNServers      []TURNServerConfig
+	DisableTURN      bool
 
 	bus         p2pSignalBus
 	stunServers []string
@@ -63,12 +65,15 @@ type P2PJoinOptions struct {
 	PeerName             string
 	PreferredJavaPort    int
 	PreferredBedrockPort int
+	TURNServers          []TURNServerConfig
+	DisableTURN          bool
 
 	bus                 p2pSignalBus
 	stunServers         []string
 	disableSTUN         bool
 	lanBroadcastAddr    string
 	disableLANBroadcast bool
+	forceTURNRelay      bool
 }
 
 type p2pPeerEntry struct {
@@ -85,8 +90,38 @@ type p2pSession struct {
 	localJavaLn net.Listener
 	localBedUDP *net.UDPConn
 
+	turnMu     sync.Mutex
+	turnConn   *TURNRelayConn
+	turnTr     *quic.Transport
+	turnLn     *quic.Listener
+	turnServer string
+
 	connMu     sync.RWMutex
 	activeConn *quic.Conn
+}
+
+func (s *p2pSession) replaceJoinTURN(conn *TURNRelayConn, tr *quic.Transport) {
+	if s == nil {
+		return
+	}
+	s.turnMu.Lock()
+	oldLn := s.turnLn
+	oldTr := s.turnTr
+	oldConn := s.turnConn
+	s.turnLn = nil
+	s.turnConn = conn
+	s.turnTr = tr
+	s.turnMu.Unlock()
+
+	if oldLn != nil {
+		_ = oldLn.Close()
+	}
+	if oldTr != nil {
+		_ = oldTr.Close()
+	}
+	if oldConn != nil {
+		_ = oldConn.Close()
+	}
 }
 
 func (s *p2pSession) getActiveConn() *quic.Conn {
@@ -173,6 +208,7 @@ func closeP2PSession(sess *p2pSession, peers map[string]*p2pPeerEntry) {
 			_ = p.qConn.CloseWithError(0, "p2p stopped")
 		}
 	}
+	sess.replaceJoinTURN(nil, nil)
 	if sess.localJavaLn != nil {
 		_ = sess.localJavaLn.Close()
 	}
@@ -288,7 +324,7 @@ func (pm *P2PManager) StartHost(opts P2PHostOptions) (models.P2PState, error) {
 		}
 		stunRes = mux.discoverSTUN(ctx, servers)
 	}
-	candidates := buildP2PCandidates(udpConn.LocalAddr().(*net.UDPAddr).Port, stunRes.PublicEndpoint, opts.disableSTUN)
+	candidates := buildP2PCandidates(mux.localPort(), stunRes.PublicEndpoint, opts.disableSTUN, mux.dualStack)
 
 	bus := opts.bus
 	if bus == nil {
@@ -303,6 +339,7 @@ func (pm *P2PManager) StartHost(opts P2PHostOptions) (models.P2PState, error) {
 	pm.mu.Lock()
 	if pm.stopSeq == seq {
 		pm.state.Phase = "waiting"
+		pm.state.TransportMode = "direct"
 		pm.state.NATType = stunRes.NATType
 		pm.state.PublicEndpoint = stunRes.PublicEndpoint
 		pm.state.SignalingStatus = bus.Status()
@@ -320,10 +357,10 @@ func (pm *P2PManager) StartHost(opts P2PHostOptions) (models.P2PState, error) {
 	}
 
 	// Signal responder loop
-	go pm.hostSignalLoop(ctx, seq, bus, topicHash, aesKey, mux, stunRes, candidates, opts, certSHA, sigCh)
+	go pm.hostSignalLoop(ctx, seq, sess, tlsCfg, bus, topicHash, aesKey, mux, stunRes, candidates, opts, certSHA, sigCh)
 
-	// QUIC peer accept loop
-	go pm.hostAcceptLoop(ctx, seq, listener, opts)
+	// QUIC peer accept loop (Direct P2P socket)
+	go pm.hostAcceptLoop(ctx, seq, listener, opts, "direct")
 
 	return st, nil
 }
@@ -331,6 +368,8 @@ func (pm *P2PManager) StartHost(opts P2PHostOptions) (models.P2PState, error) {
 func (pm *P2PManager) hostSignalLoop(
 	ctx context.Context,
 	seq uint64,
+	sess *p2pSession,
+	tlsCfg *tls.Config,
 	bus p2pSignalBus,
 	topicHash string,
 	aesKey [32]byte,
@@ -352,6 +391,55 @@ func (pm *P2PManager) hostSignalLoop(
 	lastStunAt := time.Now()
 	serverName := strings.TrimSpace(opts.ServerName)
 
+	ensureHostTURN := func() (*TURNRelayConn, string, error) {
+		sess.turnMu.Lock()
+		if sess.turnConn != nil {
+			tc := sess.turnConn
+			lbl := sess.turnServer
+			sess.turnMu.Unlock()
+			return tc, lbl, nil
+		}
+		sess.turnMu.Unlock()
+
+		turnServers := opts.TURNServers
+		if len(turnServers) == 0 {
+			turnServers = ResolveTURNConfigs(ctx, models.AppConfig{})
+		}
+		tc, lbl, err := AllocateTURNWithFallback(ctx, turnServers)
+		if err != nil {
+			return nil, "", err
+		}
+		turnTr := &quic.Transport{Conn: tc}
+		turnLn, err := turnTr.Listen(tlsCfg, p2pQuicConfig())
+		if err != nil {
+			_ = turnTr.Close()
+			_ = tc.Close()
+			return nil, "", err
+		}
+
+		sess.turnMu.Lock()
+		if sess.turnConn != nil || ctx.Err() != nil {
+			existing := sess.turnConn
+			existingLbl := sess.turnServer
+			sess.turnMu.Unlock()
+			_ = turnLn.Close()
+			_ = turnTr.Close()
+			_ = tc.Close()
+			if existing != nil {
+				return existing, existingLbl, nil
+			}
+			return nil, "", ctx.Err()
+		}
+		sess.turnConn = tc
+		sess.turnTr = turnTr
+		sess.turnLn = turnLn
+		sess.turnServer = lbl
+		sess.turnMu.Unlock()
+
+		go pm.hostAcceptLoop(ctx, seq, turnLn, opts, "turn-relay")
+		return tc, lbl, nil
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -365,7 +453,50 @@ func (pm *P2PManager) hostSignalLoop(
 				continue
 			}
 			var msg p2pSignalMsg
-			if json.Unmarshal(plain, &msg) != nil || msg.Type != "join_req" || msg.PeerID == "" {
+			if json.Unmarshal(plain, &msg) != nil || msg.PeerID == "" {
+				continue
+			}
+
+			if msg.Type == "relay_req" && !opts.DisableTURN {
+				if strings.TrimSpace(msg.RelayAddr) == "" {
+					continue
+				}
+				tc, relayLabel, tErr := ensureHostTURN()
+				if tErr != nil {
+					continue
+				}
+				permCtx, cancelPerm := context.WithTimeout(ctx, 2500*time.Millisecond)
+				_ = tc.CreatePermission(permCtx, msg.RelayAddr)
+				cancelPerm()
+
+				offer := p2pSignalMsg{
+					MsgID:        randomHex(6),
+					Type:         "relay_offer",
+					ServerName:   serverName,
+					TargetPeerID: msg.PeerID,
+					RelayAddr:    tc.RelayAddr().String(),
+					JavaPort:     opts.LocalJavaPort,
+					BedrockPort:  opts.LocalBedrockPort,
+					WantJava:     opts.WantJava,
+					WantBedrock:  opts.WantBedrock,
+					CertSHA256:   certSHA,
+					Timestamp:    time.Now().Unix(),
+				}
+				if offerRaw, mErr := json.Marshal(offer); mErr == nil {
+					if enc, eErr := encryptSignal(aesKey, offerRaw); eErr == nil {
+						_ = bus.Publish(ctx, topicHash, enc)
+					}
+				}
+				pm.mu.Lock()
+				if pm.stopSeq == seq {
+					pm.state.SignalingStatus = bus.Status()
+					pm.state.RelayServer = relayLabel
+				}
+				pm.mu.Unlock()
+				continue
+			}
+
+			if msg.Type != "join_req" {
 				continue
 			}
 
@@ -381,7 +512,7 @@ func (pm *P2PManager) hostSignalLoop(
 				lastStunAt = time.Now()
 				if fresh.PublicEndpoint != "" {
 					latestStun = fresh
-					latestCands = buildP2PCandidates(mux.localPort(), fresh.PublicEndpoint, opts.disableSTUN)
+					latestCands = buildP2PCandidates(mux.localPort(), fresh.PublicEndpoint, opts.disableSTUN, mux.dualStack)
 					pm.mu.Lock()
 					if pm.stopSeq == seq {
 						pm.state.NATType = fresh.NATType
@@ -429,18 +560,18 @@ func (pm *P2PManager) hostSignalLoop(
 			if len(targets) > 0 && len(peerTag) == 8 {
 				var tagArr [8]byte
 				copy(tagArr[:], peerTag)
-				go mux.burstPunch(ctx, tagArr, targets, 6*time.Second)
+				go mux.burstPunch(ctx, tagArr, targets, 8*time.Second)
 			}
 		}
 	}
 }
 
-func (pm *P2PManager) hostAcceptLoop(ctx context.Context, seq uint64, ln *quic.Listener, opts P2PHostOptions) {
+func (pm *P2PManager) hostAcceptLoop(ctx context.Context, seq uint64, ln *quic.Listener, opts P2PHostOptions, transportMode string) {
 	for {
 		qConn, err := ln.Accept(ctx)
 		if err != nil {
 			pm.mu.Lock()
-			if pm.stopSeq == seq && ctx.Err() == nil {
+			if pm.stopSeq == seq && ctx.Err() == nil && transportMode == "direct" {
 				pm.state.Running = false
 				if pm.state.LastError == "" {
 					pm.state.LastError = err.Error()
@@ -449,11 +580,11 @@ func (pm *P2PManager) hostAcceptLoop(ctx context.Context, seq uint64, ln *quic.L
 			pm.mu.Unlock()
 			return
 		}
-		go pm.handleHostPeer(ctx, seq, qConn, opts)
+		go pm.handleHostPeer(ctx, seq, qConn, opts, transportMode)
 	}
 }
 
-func (pm *P2PManager) handleHostPeer(ctx context.Context, seq uint64, qConn *quic.Conn, opts P2PHostOptions) {
+func (pm *P2PManager) handleHostPeer(ctx context.Context, seq uint64, qConn *quic.Conn, opts P2PHostOptions, transportMode string) {
 	peerID := randomHex(4)
 	remoteStr := qConn.RemoteAddr().String()
 	pm.mu.Lock()
@@ -472,6 +603,9 @@ func (pm *P2PManager) handleHostPeer(ctx context.Context, seq uint64, qConn *qui
 		qConn: qConn,
 	}
 	pm.state.Phase = "connected"
+	if transportMode != "" && (pm.state.TransportMode == "" || transportMode == "turn-relay") {
+		pm.state.TransportMode = transportMode
+	}
 	pm.mu.Unlock()
 
 	defer func() {
@@ -668,7 +802,7 @@ func (pm *P2PManager) StartJoin(opts P2PJoinOptions) (models.P2PState, error) {
 		return pm.failState("join", normCode, err)
 	}
 
-	qConn, offer, stunRes, err := pm.dialHostOverSignaling(ctx, seq, bus, topicHash, aesKey, mux, tr, sigCh, peerName, opts, false)
+	qConn, offer, stunRes, transportMode, relayLabel, err := pm.dialHostOverSignaling(ctx, seq, sess, bus, topicHash, aesKey, mux, tr, sigCh, peerName, opts, false)
 	if err != nil {
 		_ = pm.Stop()
 		return pm.failState("join", normCode, err)
@@ -737,6 +871,8 @@ func (pm *P2PManager) StartJoin(opts P2PJoinOptions) (models.P2PState, error) {
 	}
 	pm.state.Running = true
 	pm.state.Phase = "connected"
+	pm.state.TransportMode = transportMode
+	pm.state.RelayServer = relayLabel
 	pm.state.ServerName = serverName
 	pm.state.NATType = stunRes.NATType
 	pm.state.PublicEndpoint = stunRes.PublicEndpoint
@@ -780,6 +916,7 @@ func (pm *P2PManager) StartJoin(opts P2PJoinOptions) (models.P2PState, error) {
 func (pm *P2PManager) dialHostOverSignaling(
 	ctx context.Context,
 	seq uint64,
+	sess *p2pSession,
 	bus p2pSignalBus,
 	topicHash string,
 	aesKey [32]byte,
@@ -789,9 +926,9 @@ func (pm *P2PManager) dialHostOverSignaling(
 	peerName string,
 	opts P2PJoinOptions,
 	isReconnect bool,
-) (*quic.Conn, *p2pSignalMsg, stunResult, error) {
+) (*quic.Conn, *p2pSignalMsg, stunResult, string, string, error) {
 	if ctx.Err() != nil {
-		return nil, nil, stunResult{NATType: "unknown"}, fmt.Errorf("baglanti iptal edildi")
+		return nil, nil, stunResult{NATType: "unknown"}, "", "", fmt.Errorf("baglanti iptal edildi")
 	}
 
 	stunRes := stunResult{NATType: "unknown"}
@@ -800,11 +937,11 @@ func (pm *P2PManager) dialHostOverSignaling(
 		if len(servers) == 0 {
 			servers = defaultSTUNServers
 		}
-		stunCtx, cancelStun := context.WithTimeout(ctx, 2500*time.Millisecond)
+		stunCtx, cancelStun := context.WithTimeout(ctx, 2800*time.Millisecond)
 		stunRes = mux.discoverSTUN(stunCtx, servers)
 		cancelStun()
 	}
-	myCands := buildP2PCandidates(mux.localPort(), stunRes.PublicEndpoint, opts.disableSTUN)
+	myCands := buildP2PCandidates(mux.localPort(), stunRes.PublicEndpoint, opts.disableSTUN, mux.dualStack)
 
 	var peerTag [8]byte
 	_, _ = rand.Read(peerTag[:])
@@ -833,7 +970,7 @@ func (pm *P2PManager) dialHostOverSignaling(
 	reqPlain, _ := json.Marshal(reqMsg)
 	encReq, err := encryptSignal(aesKey, reqPlain)
 	if err != nil {
-		return nil, nil, stunRes, err
+		return nil, nil, stunRes, "", "", err
 	}
 
 	publishCtx, cancelPub := context.WithCancel(ctx)
@@ -841,9 +978,9 @@ func (pm *P2PManager) dialHostOverSignaling(
 	go func() {
 		defer cancelPub()
 		_ = bus.Publish(publishCtx, topicHash, encReq)
-		ticker := time.NewTicker(1500 * time.Millisecond)
+		ticker := time.NewTicker(1600 * time.Millisecond)
 		defer ticker.Stop()
-		for i := 0; i < 4; i++ {
+		for i := 0; i < 6; i++ {
 			select {
 			case <-publishCtx.Done():
 				return
@@ -854,19 +991,19 @@ func (pm *P2PManager) dialHostOverSignaling(
 	}()
 
 	var offer *p2pSignalMsg
-	offerDeadline := time.NewTimer(9 * time.Second)
+	offerDeadline := time.NewTimer(15 * time.Second)
 	defer offerDeadline.Stop()
 
 waitOffer:
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, nil, stunRes, fmt.Errorf("baglanti iptal edildi")
+			return nil, nil, stunRes, "", "", fmt.Errorf("baglanti iptal edildi")
 		case <-offerDeadline.C:
-			return nil, nil, stunRes, fmt.Errorf("oda bulunamadi: oda kodunu kontrol edin ve arkadasinizin P2P odasinin acik oldugundan emin olun")
+			return nil, nil, stunRes, "", "", fmt.Errorf("oda bulunamadi: oda kodunu kontrol edin ve arkadasinizin P2P odasinin acik oldugundan emin olun")
 		case encMsg, ok := <-sigCh:
 			if !ok {
-				return nil, nil, stunRes, fmt.Errorf("sinyallesme kanali kapandi")
+				return nil, nil, stunRes, "", "", fmt.Errorf("sinyallesme kanali kapandi")
 			}
 			plain, dErr := decryptSignal(aesKey, encMsg)
 			if dErr != nil {
@@ -898,17 +1035,17 @@ waitOffer:
 	defer mux.unwatchVerified(peerTag)
 
 	hostTargets := expandSymmetricCandidates(offer.Candidates, offer.NATType, offer.PortDelta)
-	go mux.burstPunch(punchCtx, peerTag, hostTargets, 5*time.Second)
+	go mux.burstPunch(punchCtx, peerTag, hostTargets, 7*time.Second)
 
 	var targetAddr *net.UDPAddr
-	punchWait := time.NewTimer(3200 * time.Millisecond)
+	punchWait := time.NewTimer(4500 * time.Millisecond)
 	select {
 	case addr := <-verifiedCh:
 		targetAddr = addr
 	case <-punchWait.C:
 	case <-ctx.Done():
 		punchWait.Stop()
-		return nil, nil, stunRes, fmt.Errorf("baglanti iptal edildi")
+		return nil, nil, stunRes, "", "", fmt.Errorf("baglanti iptal edildi")
 	}
 	punchWait.Stop()
 
@@ -916,16 +1053,19 @@ waitOffer:
 	var qConn *quic.Conn
 	var dialErr error
 
-	if targetAddr != nil {
-		dialCtx, cancelDial := context.WithTimeout(ctx, 5*time.Second)
+	if targetAddr != nil && !opts.forceTURNRelay {
+		dialCtx, cancelDial := context.WithTimeout(ctx, 6*time.Second)
 		qConn, dialErr = tr.Dial(dialCtx, targetAddr, pinnedTLS, p2pQuicConfig())
 		cancelDial()
 	}
 
-	if qConn == nil {
+	if qConn == nil && !opts.forceTURNRelay {
 		for _, candStr := range offer.Candidates {
-			udpAddr, rErr := net.ResolveUDPAddr("udp4", candStr)
+			udpAddr, rErr := net.ResolveUDPAddr("udp", candStr)
 			if rErr != nil {
+				continue
+			}
+			if !mux.dualStack && udpAddr.IP.To4() == nil {
 				continue
 			}
 			dialCtx, cancelDial := context.WithTimeout(ctx, 2500*time.Millisecond)
@@ -940,17 +1080,119 @@ waitOffer:
 		}
 	}
 
-	if qConn == nil {
-		if stunRes.NATType == "symmetric" || offer.NATType == "symmetric" {
-			return nil, nil, stunRes, fmt.Errorf("simetrik CGNAT (mobil veri veya kisitli ISS) direkt P2P delmeyi engelledi. Ev Wi-Fi deneyin veya e4mc / pinggy.io / playit.gg koprusunu kullanin")
-		}
-		if dialErr != nil {
-			return nil, nil, stunRes, fmt.Errorf("direkt P2P baglantisi kurulamadi: %w", dialErr)
-		}
-		return nil, nil, stunRes, fmt.Errorf("direkt P2P zaman asimi (guvenlik duvari UDP paketlerini engelliyor olabilir)")
+	if qConn != nil {
+		return qConn, offer, stunRes, "direct", "", nil
 	}
 
-	return qConn, offer, stunRes, nil
+	// Automatic RFC 5766 TURN Relay fallback when direct P2P hole-punching is blocked (e.g. double symmetric CGNAT)
+	if !opts.DisableTURN && ctx.Err() == nil {
+		if !isReconnect {
+			pm.mu.Lock()
+			if pm.stopSeq == seq {
+				pm.state.Phase = "relaying"
+			}
+			pm.mu.Unlock()
+		}
+
+		turnServers := opts.TURNServers
+		if len(turnServers) == 0 {
+			turnServers = ResolveTURNConfigs(ctx, models.AppConfig{})
+		}
+		turnConn, relayLabel, allocErr := AllocateTURNWithFallback(ctx, turnServers)
+		if allocErr == nil && turnConn != nil {
+			turnTr := &quic.Transport{Conn: turnConn}
+			sess.replaceJoinTURN(turnConn, turnTr)
+
+			relayReq := p2pSignalMsg{
+				MsgID:     randomHex(6),
+				Type:      "relay_req",
+				PeerID:    peerID,
+				PeerName:  peerName,
+				RelayAddr: turnConn.RelayAddr().String(),
+				Timestamp: time.Now().Unix(),
+			}
+			if rPlain, rErr := json.Marshal(relayReq); rErr == nil {
+				if rEnc, eErr := encryptSignal(aesKey, rPlain); eErr == nil {
+					relayPubCtx, cancelRelayPub := context.WithCancel(ctx)
+					go func() {
+						defer cancelRelayPub()
+						_ = bus.Publish(relayPubCtx, topicHash, rEnc)
+						tk := time.NewTicker(1600 * time.Millisecond)
+						defer tk.Stop()
+						for i := 0; i < 5; i++ {
+							select {
+							case <-relayPubCtx.Done():
+								return
+							case <-tk.C:
+								_ = bus.Publish(relayPubCtx, topicHash, rEnc)
+							}
+						}
+					}()
+
+					var relayOffer *p2pSignalMsg
+					relayTimer := time.NewTimer(10 * time.Second)
+				waitRelayOffer:
+					for {
+						select {
+						case <-ctx.Done():
+							relayTimer.Stop()
+							cancelRelayPub()
+							sess.replaceJoinTURN(nil, nil)
+							return nil, nil, stunRes, "", "", fmt.Errorf("baglanti iptal edildi")
+						case <-relayTimer.C:
+							break waitRelayOffer
+						case encMsg, ok := <-sigCh:
+							if !ok {
+								break waitRelayOffer
+							}
+							plain, dErr := decryptSignal(aesKey, encMsg)
+							if dErr != nil {
+								continue
+							}
+							var m p2pSignalMsg
+							if json.Unmarshal(plain, &m) != nil || m.Type != "relay_offer" {
+								continue
+							}
+							if m.TargetPeerID == peerID && strings.TrimSpace(m.RelayAddr) != "" {
+								relayOffer = &m
+								break waitRelayOffer
+							}
+						}
+					}
+					relayTimer.Stop()
+					cancelRelayPub()
+
+					if relayOffer != nil {
+						_ = turnConn.CreatePermission(ctx, relayOffer.RelayAddr)
+						hostRelayAddr, rErr2 := net.ResolveUDPAddr("udp", relayOffer.RelayAddr)
+						if rErr2 == nil {
+							dialCtx, cancelDial := context.WithTimeout(ctx, 8*time.Second)
+							rc, err3 := turnTr.Dial(dialCtx, hostRelayAddr, buildPinnedP2PClientTLS(relayOffer.CertSHA256), p2pQuicConfig())
+							cancelDial()
+							if err3 == nil {
+								return rc, relayOffer, stunRes, "turn-relay", relayLabel, nil
+							}
+							dialErr = err3
+						}
+					}
+				}
+			}
+			sess.replaceJoinTURN(nil, nil)
+		} else if allocErr != nil {
+			dialErr = allocErr
+		}
+	}
+
+	if stunRes.NATType == "symmetric" || offer.NATType == "symmetric" {
+		if dialErr != nil {
+			return nil, nil, stunRes, "", "", fmt.Errorf("simetrik CGNAT direkt P2P ve TURN relay denemesi basarisiz: %w", dialErr)
+		}
+		return nil, nil, stunRes, "", "", fmt.Errorf("simetrik CGNAT (mobil veri) direkt P2P + TURN relay baglantisi kurulamadi; Iroh, BYO VPS veya playit.gg deneyin")
+	}
+	if dialErr != nil {
+		return nil, nil, stunRes, "", "", fmt.Errorf("direkt P2P baglantisi kurulamadi: %w", dialErr)
+	}
+	return nil, nil, stunRes, "", "", fmt.Errorf("direkt P2P zaman asimi (guvenlik duvari UDP paketlerini engelliyor olabilir)")
 }
 
 func (pm *P2PManager) joinSupervisorLoop(
@@ -1014,7 +1256,7 @@ func (pm *P2PManager) joinSupervisorLoop(
 			case <-timer.C:
 			}
 
-			newConn, newOffer, newStun, dialErr := pm.dialHostOverSignaling(ctx, seq, bus, topicHash, aesKey, mux, tr, sigCh, peerName, opts, true)
+			newConn, newOffer, newStun, nextMode, nextRelay, dialErr := pm.dialHostOverSignaling(ctx, seq, sess, bus, topicHash, aesKey, mux, tr, sigCh, peerName, opts, true)
 			if ctx.Err() != nil {
 				if newConn != nil {
 					_ = newConn.CloseWithError(0, "stopped")
@@ -1048,6 +1290,8 @@ func (pm *P2PManager) joinSupervisorLoop(
 			}
 			pm.state.Running = true
 			pm.state.Phase = "connected"
+			pm.state.TransportMode = nextMode
+			pm.state.RelayServer = nextRelay
 			pm.state.LatencyMs = 1
 			pm.state.LastError = ""
 			pm.state.SignalingStatus = bus.Status()
@@ -1600,9 +1844,10 @@ func readBedrockFallbackFrame(r io.Reader) (uint16, []byte, error) {
 // --- Non-QUIC Multiplexer (RFC 5389 STUN + HMAC UDP Hole Punching) ---
 
 type p2pUDPMux struct {
-	tr       *quic.Transport
-	udpConn  *net.UDPConn
-	punchKey [32]byte
+	tr        *quic.Transport
+	udpConn   *net.UDPConn
+	dualStack bool
+	punchKey  [32]byte
 
 	mu          sync.Mutex
 	stunWaiters map[[12]byte]chan string
@@ -1610,9 +1855,16 @@ type p2pUDPMux struct {
 }
 
 func startP2PMux(punchKey [32]byte) (*net.UDPConn, *quic.Transport, *p2pUDPMux, error) {
-	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	dualStack := true
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6zero, Port: 0})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("UDP P2P soketi acilamadi: %w", err)
+		dualStack = false
+		udpConn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("UDP P2P soketi acilamadi: %w", err)
+		}
+	} else if ua, ok := udpConn.LocalAddr().(*net.UDPAddr); ok && ua.IP.To4() != nil {
+		dualStack = false
 	}
 	_ = udpConn.SetReadBuffer(1024 * 1024)
 	_ = udpConn.SetWriteBuffer(1024 * 1024)
@@ -1621,6 +1873,7 @@ func startP2PMux(punchKey [32]byte) (*net.UDPConn, *quic.Transport, *p2pUDPMux, 
 	mux := &p2pUDPMux{
 		tr:          tr,
 		udpConn:     udpConn,
+		dualStack:   dualStack,
 		punchKey:    punchKey,
 		stunWaiters: make(map[[12]byte]chan string),
 		punchWatch:  make(map[[8]byte]chan *net.UDPAddr),
@@ -1662,7 +1915,7 @@ func (m *p2pUDPMux) run(ctx context.Context) {
 		pkt := buf[:n]
 		udpAddr, ok := addr.(*net.UDPAddr)
 		if !ok {
-			if resolved, rErr := net.ResolveUDPAddr("udp4", addr.String()); rErr == nil {
+			if resolved, rErr := net.ResolveUDPAddr("udp", addr.String()); rErr == nil {
 				udpAddr = resolved
 			}
 		}
@@ -1672,7 +1925,7 @@ func (m *p2pUDPMux) run(ctx context.Context) {
 			pkt[4] == 0x21 && pkt[5] == 0x12 && pkt[6] == 0xA4 && pkt[7] == 0x42 {
 			var txID [12]byte
 			copy(txID[:], pkt[8:20])
-			mapped, mErr := parseSTUNXorMappedAddr(pkt)
+			mapped, mErr := parseSTUNXorMappedAddr(pkt, txID)
 			if mErr == nil {
 				m.mu.Lock()
 				ch := m.stunWaiters[txID]
@@ -1738,8 +1991,11 @@ func (m *p2pUDPMux) burstPunch(ctx context.Context, peerTag [8]byte, targets []s
 	resolved := make([]*net.UDPAddr, 0, len(targets))
 	seen := make(map[string]bool)
 	for _, t := range targets {
-		ua, err := net.ResolveUDPAddr("udp4", t)
+		ua, err := net.ResolveUDPAddr("udp", t)
 		if err != nil {
+			continue
+		}
+		if !m.dualStack && ua.IP.To4() == nil {
 			continue
 		}
 		k := ua.String()
@@ -1915,7 +2171,7 @@ func (m *p2pUDPMux) keepAliveLoop(ctx context.Context, stunServer string) {
 	}
 }
 
-func parseSTUNXorMappedAddr(pkt []byte) (string, error) {
+func parseSTUNXorMappedAddr(pkt []byte, txID [12]byte) (string, error) {
 	if len(pkt) < 20 {
 		return "", fmt.Errorf("short STUN packet")
 	}
@@ -1935,10 +2191,10 @@ func parseSTUNXorMappedAddr(pkt []byte) (string, error) {
 			break
 		}
 		val := pkt[valStart:valEnd]
-		if attrType == 0x0020 && len(val) >= 8 && val[1] == 0x01 {
-			xPort := binary.BigEndian.Uint16(val[2:4]) ^ 0x2112
-			ip := net.IPv4(val[4]^0x21, val[5]^0x12, val[6]^0xA4, val[7]^0x42)
-			return net.JoinHostPort(ip.String(), strconv.Itoa(int(xPort))), nil
+		if attrType == 0x0020 && len(val) >= 8 {
+			if ua, err := parseXorAddrAttr(val, txID); err == nil {
+				return ua.String(), nil
+			}
 		}
 		if attrType == 0x0001 && len(val) >= 8 && val[1] == 0x01 {
 			port := binary.BigEndian.Uint16(val[2:4])
@@ -1954,7 +2210,7 @@ func parseSTUNXorMappedAddr(pkt []byte) (string, error) {
 	return "", fmt.Errorf("XOR-MAPPED-ADDRESS not found")
 }
 
-func buildP2PCandidates(udpPort int, publicEndpoint string, includeLoopback bool) []string {
+func buildP2PCandidates(udpPort int, publicEndpoint string, includeLoopback, includeIPv6 bool) []string {
 	var out []string
 	seen := make(map[string]bool)
 	add := func(addr string) {
@@ -1982,11 +2238,15 @@ func buildP2PCandidates(udpPort int, publicEndpoint string, includeLoopback bool
 				if !ok {
 					continue
 				}
-				ip4 := ipNet.IP.To4()
-				if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				ip := ipNet.IP
+				if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
 					continue
 				}
-				add(net.JoinHostPort(ip4.String(), strconv.Itoa(udpPort)))
+				if ip4 := ip.To4(); ip4 != nil {
+					add(net.JoinHostPort(ip4.String(), strconv.Itoa(udpPort)))
+				} else if includeIPv6 && ip.IsGlobalUnicast() {
+					add(net.JoinHostPort(ip.String(), strconv.Itoa(udpPort)))
+				}
 			}
 		}
 	}

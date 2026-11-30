@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getAndroidBridge, getRemoteConnection } from './lib/api';
 import { Lang, translations } from './lib/i18n';
-import { AppConfig, BoreState, DepsEnsureStatus, E4mcState, LiveOverview, P2PState, PinggyState, PortwarpState, ServerInstance, SystemOverview, TunnelState } from './types';
+import { AppConfig, BoreState, BYOVPSState, DepsEnsureStatus, E4mcState, IrohState, LiveOverview, P2PState, PinggyState, PortwarpState, ServerInstance, SystemOverview, TunnelState } from './types';
 import { DashboardPage } from './pages/DashboardPage';
 import { DependencySetupOverlay } from './components/DependencySetupOverlay';
 
@@ -42,6 +42,8 @@ export function App() {
   const [e4mc, setE4mc] = useState<E4mcState | null>(null);
   const [pinggy, setPinggy] = useState<PinggyState | null>(null);
   const [p2p, setP2P] = useState<P2PState | null>(null);
+  const [iroh, setIroh] = useState<IrohState | null>(null);
+  const [byovps, setByovps] = useState<BYOVPSState | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [settingsResetKey, setSettingsResetKey] = useState(0);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
@@ -71,6 +73,8 @@ export function App() {
     if (live.e4mc) setE4mc(live.e4mc);
     if (live.pinggy) setPinggy(live.pinggy);
     if (live.p2p) setP2P(live.p2p);
+    if (live.iroh) setIroh(live.iroh);
+    if (live.byovps) setByovps(live.byovps);
   };
 
   const refreshLive = async () => {
@@ -593,6 +597,8 @@ export function App() {
                     e4mc={e4mc}
                     pinggy={pinggy}
                     p2p={p2p}
+                    iroh={iroh}
+                    byovps={byovps}
                     lang={lang}
                     onRefreshTunnel={refreshTunnels}
                     onRefreshConfig={() => apiFetch<AppConfig>('/api/config').then(setConfig).catch(() => {})}

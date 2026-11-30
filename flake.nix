@@ -13,7 +13,8 @@
     {
       packages = forAllSystems (pkgs:
         let
-          version = "0.1.0";
+          releaseInfo = builtins.fromJSON (builtins.readFile ./nix/release.json);
+          version = releaseInfo.version or "0.1.0";
 
           frontend = pkgs.buildNpmPackage {
             pname = "sekailab-mc-frontend";
@@ -52,9 +53,8 @@
           };
 
           javaPath = pkgs.lib.makeBinPath [ pkgs.jdk25_headless ];
-        in
-        {
-          sekailab-mc = pkgs.buildGoModule {
+
+          sekailab-mc-src = pkgs.buildGoModule {
             pname = "sekailab-mc";
             inherit version vendorHash;
             src = ./.;
@@ -103,6 +103,72 @@
               mainProgram = "sekailab-mc";
             };
           };
+
+          sekailab-mc-deb = pkgs.stdenv.mkDerivation {
+            pname = "sekailab-mc";
+            inherit version;
+
+            src = pkgs.fetchurl {
+              url = releaseInfo.debUrl;
+              hash = releaseInfo.debHash;
+            };
+
+            dontUnpack = true;
+
+            nativeBuildInputs = with pkgs; [
+              dpkg
+              autoPatchelfHook
+              wrapGAppsHook3
+              makeWrapper
+            ];
+
+            buildInputs = with pkgs; [
+              gtk3
+              webkitgtk_4_1
+              glib-networking
+              libsoup_3
+              glib
+              openssl
+              stdenv.cc.cc.lib
+            ];
+
+            installPhase = ''
+              runHook preInstall
+              mkdir -p extracted "$out/bin" "$out/share"
+              dpkg-deb -x "$src" extracted
+              if [ -d extracted/usr/bin ]; then
+                cp -a extracted/usr/bin/* "$out/bin/"
+              fi
+              if [ -d extracted/usr/share ]; then
+                cp -a extracted/usr/share/* "$out/share/"
+              fi
+              if [ -f "$out/share/applications/sekailab-mc.desktop" ]; then
+                substituteInPlace "$out/share/applications/sekailab-mc.desktop" \
+                  --replace-fail "Exec=/usr/bin/sekailab-mc" "Exec=sekailab-mc"
+              fi
+              runHook postInstall
+            '';
+
+            preFixup = ''
+              gappsWrapperArgs+=(
+                --suffix PATH : ${javaPath}
+              )
+            '';
+
+            meta = commonMeta // {
+              mainProgram = "sekailab-mc";
+            };
+          };
+
+          useDebNow =
+            pkgs.stdenv.hostPlatform.system == "x86_64-linux"
+            && (releaseInfo.useDeb or false)
+            && (releaseInfo.debUrl or "") != ""
+            && (releaseInfo.debHash or "") != "";
+        in
+        {
+          sekailab-mc = if useDebNow then sekailab-mc-deb else sekailab-mc-src;
+          inherit sekailab-mc-src;
 
           sekailab-daemon = pkgs.buildGoModule {
             pname = "sekailab-daemon";

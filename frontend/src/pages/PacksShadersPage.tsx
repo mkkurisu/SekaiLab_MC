@@ -15,7 +15,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import { apiFetch, formatBytes, getApiBaseUrl, getRemoteConnection } from '../lib/api';
+import { apiFetch, formatBytes, getApiBaseUrl, getRemoteConnection, saveImageSafe } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
 import {
   CustomSkinUploadResult,
@@ -155,6 +155,7 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
   const [loadingGallery, setLoadingGallery] = useState(false);
   const [galleryErr, setGalleryErr] = useState('');
   const [importingSkinKey, setImportingSkinKey] = useState('');
+  const [downloadingSkinKey, setDownloadingSkinKey] = useState('');
   const [galleryLoadedServerId, setGalleryLoadedServerId] = useState('');
 
   useEffect(() => {
@@ -326,6 +327,42 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
       setSkinStatus({ type: 'error', text: e instanceof Error ? e.message : t.uploadErr });
     } finally {
       setImportingSkinKey('');
+    }
+  };
+
+  const handleDownloadSkin = async (apiPath: string, suggestedBaseName: string, busyKey: string) => {
+    setDownloadingSkinKey(busyKey);
+    try {
+      const base = getApiBaseUrl();
+      const remote = getRemoteConnection();
+      const headers = new Headers();
+      if (remote.enabled && remote.token) {
+        headers.set('X-Sekai-Token', remote.token);
+      }
+      const res = await fetch(`${base}${apiPath}`, { headers });
+      if (!res.ok) {
+        let errMsg = `${t.skinDownloadFail} (HTTP ${res.status})`;
+        try {
+          const parsed = await res.json();
+          if (parsed?.error) errMsg = parsed.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(errMsg);
+      }
+      const blob = await res.blob();
+      const ctype = (blob.type || res.headers.get('Content-Type') || '').toLowerCase();
+      let ext = '.png';
+      if (ctype.includes('webp')) ext = '.webp';
+      else if (ctype.includes('jpeg') || ctype.includes('jpg')) ext = '.jpg';
+      else if (ctype.includes('gif')) ext = '.gif';
+
+      const cleanBase = suggestedBaseName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'skin';
+      await saveImageSafe(`${cleanBase}${ext}`, blob);
+    } catch (e: unknown) {
+      setSkinStatus({ type: 'error', text: e instanceof Error ? e.message : t.skinDownloadFail });
+    } finally {
+      setDownloadingSkinKey('');
     }
   };
 
@@ -587,15 +624,32 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={isAdding || Boolean(importingSkinKey)}
-                    onClick={() => void handleImportOnlineSkin(item)}
-                    className="flex w-full items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-violet-500/80 to-cyan-500/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
-                  >
-                    {isAdding ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
-                    {isAdding ? t.skinGalleryAdding : t.skinGalleryAddBtn}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isAdding || Boolean(importingSkinKey)}
+                      onClick={() => void handleImportOnlineSkin(item)}
+                      className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-violet-500/80 to-cyan-500/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
+                    >
+                      {isAdding ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                      {isAdding ? t.skinGalleryAdding : t.skinGalleryAddBtn}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingSkinKey === `gal-${key}`}
+                      title={t.skinGalleryDownloadBtn}
+                      onClick={() => {
+                        const params = new URLSearchParams();
+                        if (item.textureHash) params.set('hash', item.textureHash);
+                        if (item.downloadUrl) params.set('url', item.downloadUrl);
+                        params.set('name', item.name);
+                        void handleDownloadSkin(`/api/skins/download?${params.toString()}`, item.name, `gal-${key}`);
+                      }}
+                      className="flex shrink-0 items-center justify-center rounded-xl border border-cyan-500/35 bg-cyan-500/15 p-1.5 text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+                    >
+                      {downloadingSkinKey === `gal-${key}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -849,6 +903,23 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    {s.textureUrl && (
+                      <button
+                        type="button"
+                        disabled={downloadingSkinKey === `java-${s.name}`}
+                        title={t.skinDownloadBtn}
+                        onClick={() =>
+                          void handleDownloadSkin(
+                            `/api/servers/${server.id}/skins/${encodeURIComponent(s.name)}/image?download=1`,
+                            s.name,
+                            `java-${s.name}`,
+                          )
+                        }
+                        className="rounded-lg border border-cyan-500/35 bg-cyan-500/15 p-1.5 text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+                      >
+                        {downloadingSkinKey === `java-${s.name}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={applyingSkin === s.name}
@@ -990,6 +1061,21 @@ export const PacksShadersPage: React.FC<Props> = ({ server, lang }) => {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={downloadingSkinKey === `bedrock-${s.name}`}
+                      title={t.skinDownloadBtn}
+                      onClick={() =>
+                        void handleDownloadSkin(
+                          `/api/servers/${server.id}/skins/${encodeURIComponent(s.name)}/image?download=1`,
+                          s.name,
+                          `bedrock-${s.name}`,
+                        )
+                      }
+                      className="rounded-lg border border-cyan-500/35 bg-cyan-500/15 p-1.5 text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+                    >
+                      {downloadingSkinKey === `bedrock-${s.name}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    </button>
                     <a
                       href={`${getApiBaseUrl()}/api/servers/${server.id}/skins/export-mcpack?skin=${encodeURIComponent(s.name)}`}
                       className="flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30"

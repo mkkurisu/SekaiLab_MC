@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,10 +24,40 @@ func main() {
 	portFlag := flag.Int("port", 0, "HTTP/WebSocket API port (default 25580)")
 	hostFlag := flag.String("host", "", "Bind host (e.g. 127.0.0.1 or 0.0.0.0)")
 	dataDirFlag := flag.String("data-dir", "", "Writable data directory path")
+	relayFlag := flag.Bool("relay", false, "Run as standalone BYO VPS QUIC reverse-tunnel relay server")
+	relayPortFlag := flag.Int("relay-port", 25590, "BYO VPS QUIC control UDP port")
+	relaySecretFlag := flag.String("relay-secret", "", "Shared secret for BYO VPS relay (or SEKAILAB_RELAY_SECRET env)")
+	relayJavaPortFlag := flag.Int("relay-java-port", 25565, "Public TCP port for Minecraft Java players (0 disables)")
+	relayBedrockPortFlag := flag.Int("relay-bedrock-port", 19132, "Public UDP port for Minecraft Bedrock players (0 disables)")
+	relayBindFlag := flag.String("relay-bind", "0.0.0.0", "Bind host for BYO VPS public ports")
 	flag.Parse()
 
 	network.InitTLSRootCAs()
 	network.InitDNSResolver()
+
+	if *relayFlag {
+		secret := strings.TrimSpace(*relaySecretFlag)
+		if secret == "" {
+			secret = strings.TrimSpace(os.Getenv("SEKAILAB_RELAY_SECRET"))
+		}
+		if secret == "" {
+			log.Fatal("--relay requires --relay-secret or SEKAILAB_RELAY_SECRET")
+		}
+		sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stopSig()
+		fmt.Printf("SekaiLab MC BYO VPS Relay listening on %s:%d (Java TCP:%d Bedrock UDP:%d)\n",
+			*relayBindFlag, *relayPortFlag, *relayJavaPortFlag, *relayBedrockPortFlag)
+		if err := network.RunVPSRelayServer(sigCtx, network.VPSRelayServerOpts{
+			BindHost:    *relayBindFlag,
+			ControlPort: *relayPortFlag,
+			Secret:      secret,
+			JavaPort:    *relayJavaPortFlag,
+			BedrockPort: *relayBedrockPortFlag,
+		}); err != nil {
+			log.Fatalf("BYO VPS relay failed: %v", err)
+		}
+		return
+	}
 
 	store, err := storage.NewStore(*dataDirFlag)
 	if err != nil {

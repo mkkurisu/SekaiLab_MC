@@ -112,15 +112,29 @@ func (s ServerInstance) EffectiveChatCommands() ChatCommandsConfig {
 }
 
 type AppConfig struct {
-	DataDir          string `json:"dataDir"`
-	APIPort          int    `json:"apiPort"`
-	BindAddress      string `json:"bindAddress"`
-	RemoteEnabled    bool   `json:"remoteEnabled"`
-	PairingToken     string `json:"pairingToken"`
-	Language         string `json:"language"`
-	JavaPath         string `json:"javaPath,omitempty"`
-	PlayitAutoStart  bool   `json:"playitAutoStart"`
-	CurseForgeAPIKey string `json:"curseforgeApiKey,omitempty"`
+	DataDir                string `json:"dataDir"`
+	APIPort                int    `json:"apiPort"`
+	BindAddress            string `json:"bindAddress"`
+	RemoteEnabled          bool   `json:"remoteEnabled"`
+	PairingToken           string `json:"pairingToken"`
+	Language               string `json:"language"`
+	JavaPath               string `json:"javaPath,omitempty"`
+	PlayitAutoStart        bool   `json:"playitAutoStart"`
+	CurseForgeAPIKey       string `json:"curseforgeApiKey,omitempty"`
+	P2PTurnEnabled         *bool  `json:"p2pTurnEnabled,omitempty"`
+	P2PTurnURL             string `json:"p2pTurnUrl,omitempty"`
+	P2PTurnUser            string `json:"p2pTurnUser,omitempty"`
+	P2PTurnPass            string `json:"p2pTurnPass,omitempty"`
+	CloudflareTurnTokenID  string `json:"cloudflareTurnTokenId,omitempty"`
+	CloudflareTurnAPIToken string `json:"cloudflareTurnApiToken,omitempty"`
+	BYOVPSHost             string `json:"byoVpsHost,omitempty"`
+	BYOVPSPort             int    `json:"byoVpsPort,omitempty"`
+	BYOVPSSecret           string `json:"byoVpsSecret,omitempty"`
+}
+
+// TURNRelayEnabled returns whether P2P sessions may automatically fall back to a TURN relay on symmetric NAT.
+func (c AppConfig) TURNRelayEnabled() bool {
+	return c.P2PTurnEnabled == nil || *c.P2PTurnEnabled
 }
 
 type AutoTunnelResult struct {
@@ -444,7 +458,9 @@ type P2PPeerInfo struct {
 type P2PState struct {
 	Running          bool          `json:"running"`
 	Mode             string        `json:"mode"`  // "", "host", "join"
-	Phase            string        `json:"phase"` // "idle", "discovering", "waiting", "punching", "connected", "reconnecting", "error"
+	Phase            string        `json:"phase"` // "idle", "discovering", "waiting", "punching", "relaying", "connected", "reconnecting", "error"
+	TransportMode    string        `json:"transportMode,omitempty"` // "direct" or "turn-relay"
+	RelayServer      string        `json:"relayServer,omitempty"`
 	RoomCode         string        `json:"roomCode,omitempty"`
 	ServerName       string        `json:"serverName,omitempty"`
 	NATType          string        `json:"natType,omitempty"` // "cone", "symmetric", "unknown"
@@ -460,6 +476,33 @@ type P2PState struct {
 	LatencyMs        int64         `json:"latencyMs,omitempty"`
 	SignalingStatus  string        `json:"signalingStatus,omitempty"`
 	LastError        string        `json:"lastError,omitempty"`
+}
+
+type IrohState struct {
+	Installed  bool     `json:"installed"`
+	Running    bool     `json:"running"`
+	Mode       string   `json:"mode"` // "", "host", "join"
+	Ticket     string   `json:"ticket,omitempty"`
+	RoomCode   string   `json:"roomCode,omitempty"`
+	LocalPort  int      `json:"localPort,omitempty"`
+	LocalAddr  string   `json:"localAddr,omitempty"`
+	BinaryPath string   `json:"binaryPath,omitempty"`
+	Logs       []string `json:"logs,omitempty"`
+	LastError  string   `json:"lastError,omitempty"`
+}
+
+type BYOVPSState struct {
+	Running           bool   `json:"running"`
+	VPSHost           string `json:"vpsHost,omitempty"`
+	ControlPort       int    `json:"controlPort,omitempty"`
+	RemoteJavaPort    int    `json:"remoteJavaPort,omitempty"`
+	RemoteBedrockPort int    `json:"remoteBedrockPort,omitempty"`
+	LocalJavaPort     int    `json:"localJavaPort,omitempty"`
+	LocalBedrockPort  int    `json:"localBedrockPort,omitempty"`
+	JavaAddress       string `json:"javaAddress,omitempty"`
+	BedrockAddress    string `json:"bedrockAddress,omitempty"`
+	LatencyMs         int64  `json:"latencyMs,omitempty"`
+	LastError         string `json:"lastError,omitempty"`
 }
 
 type WSMessage struct {

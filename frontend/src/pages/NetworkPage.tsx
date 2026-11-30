@@ -18,6 +18,7 @@ import {
   Radio,
   RefreshCw,
   Router,
+  Server,
   ShieldCheck,
   Smartphone,
   Square,
@@ -29,7 +30,9 @@ import { Lang, translations } from '../lib/i18n';
 import {
   AppConfig,
   BoreState,
+  BYOVPSState,
   E4mcState,
+  IrohState,
   NetworkDiagnostics,
   P2PState,
   PinggyState,
@@ -50,6 +53,8 @@ interface Props {
   e4mc: E4mcState | null;
   pinggy: PinggyState | null;
   p2p: P2PState | null;
+  iroh?: IrohState | null;
+  byovps?: BYOVPSState | null;
   lang: Lang;
   onRefreshTunnel: () => void;
   onRefreshConfig: () => void;
@@ -65,6 +70,8 @@ export const NetworkPage: React.FC<Props> = ({
   e4mc,
   pinggy,
   p2p,
+  iroh,
+  byovps,
   lang,
   onRefreshTunnel,
   onRefreshConfig,
@@ -80,6 +87,8 @@ export const NetworkPage: React.FC<Props> = ({
   const [busyE4mc, setBusyE4mc] = useState(false);
   const [busyBore, setBusyBore] = useState(false);
   const [busyUpnp, setBusyUpnp] = useState(false);
+  const [busyIroh, setBusyIroh] = useState(false);
+  const [busyVps, setBusyVps] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [p2pTab, setP2PTab] = useState<'host' | 'join'>(() => {
@@ -89,6 +98,24 @@ export const NetworkPage: React.FC<Props> = ({
   });
   const [p2pCodeInput, setP2PCodeInput] = useState('');
   const [p2pNickInput, setP2PNickInput] = useState('');
+
+  const [showTurnCfg, setShowTurnCfg] = useState(false);
+  const [savingTurn, setSavingTurn] = useState(false);
+  const [turnEnabled, setTurnEnabled] = useState(true);
+  const [cfTokenId, setCfTokenId] = useState('');
+  const [cfApiToken, setCfApiToken] = useState('');
+  const [customTurnUrl, setCustomTurnUrl] = useState('');
+  const [customTurnUser, setCustomTurnUser] = useState('');
+  const [customTurnPass, setCustomTurnPass] = useState('');
+
+  const [irohTab, setIrohTab] = useState<'host' | 'join'>(() => (server ? 'host' : 'join'));
+  const [irohInput, setIrohInput] = useState('');
+
+  const [vpsHost, setVpsHost] = useState('');
+  const [vpsCtrlPort, setVpsCtrlPort] = useState('25590');
+  const [vpsSecret, setVpsSecret] = useState('');
+  const [vpsRemoteJava, setVpsRemoteJava] = useState('0');
+  const [vpsRemoteBedrock, setVpsRemoteBedrock] = useState('0');
 
   const [pinggyRegion, setPinggyRegion] = useState('eu');
   const [pinggyToken, setPinggyToken] = useState('');
@@ -102,6 +129,25 @@ export const NetworkPage: React.FC<Props> = ({
   useEffect(() => {
     runDiag();
   }, []);
+
+  useEffect(() => {
+    if (!config) return;
+    setTurnEnabled(config.p2pTurnEnabled !== false);
+    setCfTokenId(config.cloudflareTurnTokenId || '');
+    setCfApiToken(config.cloudflareTurnApiToken || '');
+    setCustomTurnUrl(config.p2pTurnUrl || '');
+    setCustomTurnUser(config.p2pTurnUser || '');
+    setCustomTurnPass(config.p2pTurnPass || '');
+    if (config.byovpsHost) setVpsHost((prev) => prev || config.byovpsHost || '');
+    if (config.byovpsPort) setVpsCtrlPort((prev) => (prev === '25590' ? String(config.byovpsPort) : prev));
+    if (config.byovpsSecret) setVpsSecret((prev) => prev || config.byovpsSecret || '');
+  }, [config]);
+
+  useEffect(() => {
+    if (iroh?.running && (iroh.mode === 'host' || iroh.mode === 'join')) {
+      setIrohTab(iroh.mode);
+    }
+  }, [iroh?.running, iroh?.mode]);
 
   useEffect(() => {
     if (p2p?.running && (p2p.mode === 'host' || p2p.mode === 'join')) {
@@ -276,6 +322,134 @@ export const NetworkPage: React.FC<Props> = ({
       onRefreshTunnel();
     } finally {
       setBusyBore(false);
+    }
+  };
+
+  const saveTurnConfig = async () => {
+    setSavingTurn(true);
+    setMsg('');
+    try {
+      await apiFetch('/api/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          p2pTurnEnabled: turnEnabled,
+          cloudflareTurnTokenId: cfTokenId.trim(),
+          cloudflareTurnApiToken: cfApiToken.trim(),
+          p2pTurnUrl: customTurnUrl.trim(),
+          p2pTurnUser: customTurnUser.trim(),
+          p2pTurnPass: customTurnPass,
+        }),
+      });
+      onRefreshConfig();
+      setMsg(t.p2pTurnSavedMsg);
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : t.diagErr);
+    } finally {
+      setSavingTurn(false);
+    }
+  };
+
+  const installIroh = async () => {
+    setBusyIroh(true);
+    setMsg('');
+    try {
+      await apiFetch<IrohState>('/api/network/iroh/install', { method: 'POST' });
+      onRefreshTunnel();
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : t.irohErr);
+    } finally {
+      setBusyIroh(false);
+    }
+  };
+
+  const startIrohHost = async () => {
+    setBusyIroh(true);
+    setMsg('');
+    try {
+      const st = await apiFetch<IrohState>('/api/network/iroh/host', {
+        method: 'POST',
+        body: JSON.stringify({
+          serverId: server?.id || '',
+          localPort: localJavaPort,
+          serverName: server?.name || 'SekaiLab MC',
+        }),
+      });
+      setMsg(`${t.irohOpenedMsg} ${st.roomCode || st.ticket || ''}`);
+      onRefreshTunnel();
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : t.irohErr);
+    } finally {
+      setBusyIroh(false);
+    }
+  };
+
+  const startIrohJoin = async () => {
+    if (!irohInput.trim()) return;
+    setBusyIroh(true);
+    setMsg('');
+    try {
+      await apiFetch<IrohState>('/api/network/iroh/join', {
+        method: 'POST',
+        body: JSON.stringify({
+          ticketOrCode: irohInput.trim(),
+          preferredPort: 25565,
+        }),
+      });
+      setMsg(t.irohJoinedMsg);
+      onRefreshTunnel();
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : t.irohErr);
+    } finally {
+      setBusyIroh(false);
+    }
+  };
+
+  const stopIroh = async () => {
+    setBusyIroh(true);
+    try {
+      await apiFetch('/api/network/iroh/stop', { method: 'POST' });
+      onRefreshTunnel();
+    } finally {
+      setBusyIroh(false);
+    }
+  };
+
+  const startBYOVPS = async () => {
+    setBusyVps(true);
+    setMsg('');
+    try {
+      await apiFetch<BYOVPSState>('/api/network/byovps/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          serverId: server?.id || '',
+          vpsHost: vpsHost.trim(),
+          controlPort: Number.parseInt(vpsCtrlPort, 10) || 25590,
+          secret: vpsSecret.trim(),
+          localJavaPort: wantJavaForServer ? localJavaPort : 0,
+          localBedrockPort: wantBedrockForServer ? localBedrockPort : 0,
+          remoteJavaPort: Number.parseInt(vpsRemoteJava, 10) || 0,
+          remoteBedrockPort: Number.parseInt(vpsRemoteBedrock, 10) || 0,
+          wantJava: wantJavaForServer,
+          wantBedrock: wantBedrockForServer,
+        }),
+      });
+      setMsg(t.byovpsStartedMsg);
+      onRefreshTunnel();
+      onRefreshConfig();
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : t.byovpsErr);
+    } finally {
+      setBusyVps(false);
+    }
+  };
+
+  const stopBYOVPS = async () => {
+    setBusyVps(true);
+    try {
+      await apiFetch('/api/network/byovps/stop', { method: 'POST' });
+      onRefreshTunnel();
+    } finally {
+      setBusyVps(false);
     }
   };
 
@@ -480,6 +654,19 @@ export const NetworkPage: React.FC<Props> = ({
               {t.p2pBadge}
             </span>
             {p2p?.running && renderNatPill(p2p.natType)}
+            {p2p?.running && p2p.transportMode && (
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                  p2p.transportMode === 'turn-relay'
+                    ? 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                    : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
+                }`}
+              >
+                {p2p.transportMode === 'turn-relay'
+                  ? `${t.p2pRelayBadge}${p2p.relayServer ? ` (${p2p.relayServer})` : ''}`
+                  : t.p2pDirectBadge}
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-slate-400">{t.p2pDesc}</p>
         </div>
@@ -657,7 +844,7 @@ export const NetworkPage: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-bold text-emerald-200">
-                      ● {t.p2pConnectedBanner} ({p2p.roomCode})
+                      ● {p2p.phase === 'relaying' ? t.p2pPhaseRelaying : t.p2pConnectedBanner} ({p2p.roomCode})
                     </span>
                     <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-mono font-bold text-emerald-300">
                       {p2p.latencyMs || 1} ms
@@ -711,8 +898,450 @@ export const NetworkPage: React.FC<Props> = ({
           {p2p.lastError}
         </div>
       )}
+
+      {/* Collapsible TURN Relay / Cloudflare Calls Configuration */}
+      <div className="mt-4 rounded-2xl border border-white/10 bg-slate-950/50">
+        <button
+          type="button"
+          onClick={() => setShowTurnCfg((v) => !v)}
+          className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-slate-300 hover:text-white"
+        >
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+            {t.p2pTurnToggle}
+          </span>
+          {showTurnCfg ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </button>
+        {showTurnCfg && (
+          <div className="space-y-3 border-t border-white/10 p-4 text-xs">
+            <label className="flex cursor-pointer items-center gap-2.5 text-slate-200">
+              <input
+                type="checkbox"
+                checked={turnEnabled}
+                onChange={(e) => setTurnEnabled(e.target.checked)}
+                className="h-4 w-4 rounded border-white/20 bg-slate-900 accent-violet-500"
+              />
+              <span className="font-medium">{t.p2pTurnEnabledLabel}</span>
+            </label>
+            <p className="text-[11px] text-slate-400">{t.p2pTurnDesc}</p>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.p2pCfTokenIdLabel}</label>
+                <input
+                  value={cfTokenId}
+                  onChange={(e) => setCfTokenId(e.target.value)}
+                  placeholder="Cloudflare TURN Token ID"
+                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3 py-2 font-mono text-xs text-white outline-none focus:border-violet-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.p2pCfApiTokenLabel}</label>
+                <input
+                  type="password"
+                  value={cfApiToken}
+                  onChange={(e) => setCfApiToken(e.target.value)}
+                  placeholder="Bearer Token"
+                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3 py-2 font-mono text-xs text-white outline-none focus:border-violet-400"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.p2pCustomTurnUrlLabel}</label>
+                <input
+                  value={customTurnUrl}
+                  onChange={(e) => setCustomTurnUrl(e.target.value)}
+                  placeholder="turn:coturn.example.com:3478"
+                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3 py-2 font-mono text-xs text-white outline-none focus:border-violet-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.p2pCustomTurnUserLabel}</label>
+                <input
+                  value={customTurnUser}
+                  onChange={(e) => setCustomTurnUser(e.target.value)}
+                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3 py-2 font-mono text-xs text-white outline-none focus:border-violet-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.p2pCustomTurnPassLabel}</label>
+                <input
+                  type="password"
+                  value={customTurnPass}
+                  onChange={(e) => setCustomTurnPass(e.target.value)}
+                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3 py-2 font-mono text-xs text-white outline-none focus:border-violet-400"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={savingTurn}
+                onClick={saveTurnConfig}
+                className="flex items-center gap-1.5 rounded-xl bg-violet-500 px-4 py-2 text-xs font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
+              >
+                {savingTurn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {t.p2pTurnSaveBtn}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
+
+  const renderIrohCard = () => (
+    <div className="glass-panel rounded-3xl border border-cyan-500/30 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Radio className="h-5 w-5 text-cyan-400" />
+            <h3 className="text-base font-bold text-white">{t.irohTitle}</h3>
+            <span className="rounded-full bg-cyan-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase text-cyan-300">
+              {t.irohBadge}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">{t.irohDesc}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!iroh?.installed && (
+            <button
+              type="button"
+              disabled={busyIroh}
+              onClick={installIroh}
+              className="flex items-center gap-1.5 rounded-2xl border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+            >
+              {busyIroh ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              {busyIroh ? t.irohInstallingBtn : t.irohInstallBtn}
+            </button>
+          )}
+          <div className="flex rounded-2xl border border-white/15 bg-slate-950/70 p-1">
+            <button
+              type="button"
+              disabled={iroh?.running && iroh.mode === 'join'}
+              onClick={() => setIrohTab('host')}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                irohTab === 'host'
+                  ? 'bg-cyan-500 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white disabled:opacity-40'
+              }`}
+            >
+              {t.irohTabHost}
+            </button>
+            <button
+              type="button"
+              disabled={iroh?.running && iroh.mode === 'host'}
+              onClick={() => setIrohTab('join')}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                irohTab === 'join'
+                  ? 'bg-emerald-500 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white disabled:opacity-40'
+              }`}
+            >
+              {t.irohTabJoin}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-start gap-2 rounded-xl border border-cyan-500/20 bg-cyan-500/5 px-3.5 py-2 text-[11px] text-cyan-200">
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
+        <span>{t.irohJavaOnlyHint}</span>
+      </div>
+
+      {irohTab === 'host' ? (
+        <div className="mt-4">
+          {!iroh?.running || iroh.mode !== 'host' ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+              <div className="font-mono text-xs text-cyan-300">Java TCP :{localJavaPort}</div>
+              <button
+                type="button"
+                disabled={busyIroh}
+                onClick={startIrohHost}
+                className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
+              >
+                {busyIroh ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
+                {t.irohHostBtn}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3.5">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                    {t.irohRoomCodeLabel}
+                  </div>
+                  <div className="mt-0.5 font-mono text-2xl font-black tracking-[0.18em] text-white">
+                    {iroh.roomCode}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {iroh.roomCode && (
+                    <button
+                      type="button"
+                      onClick={() => copyText('iroh-code', iroh.roomCode!)}
+                      className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:brightness-110"
+                    >
+                      {copiedKey === 'iroh-code' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                      {copiedKey === 'iroh-code' ? t.copied : t.copy}
+                    </button>
+                  )}
+                  {iroh.ticket && (
+                    <button
+                      type="button"
+                      onClick={() => copyText('iroh-ticket', iroh.ticket!)}
+                      className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+                    >
+                      {copiedKey === 'iroh-ticket' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                      {t.irohTicketCopyBtn}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busyIroh}
+                    onClick={stopIroh}
+                    className="flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/20 px-4 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/30"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    {t.irohStopBtn}
+                  </button>
+                </div>
+              </div>
+              {iroh.ticket && (
+                <div className="rounded-xl border border-white/10 bg-slate-950/70 px-3.5 py-2 font-mono text-[11px] text-slate-400">
+                  <span className="mr-2 font-sans text-[10px] uppercase tracking-wider text-slate-500">{t.irohTicketLabel}:</span>
+                  <span className="break-all text-slate-300">{iroh.ticket}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-4">
+          {!iroh?.running || iroh.mode !== 'join' ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+              <div className="flex min-w-[220px] flex-1 items-center gap-2">
+                <input
+                  value={irohInput}
+                  onChange={(e) => setIrohInput(e.target.value)}
+                  placeholder={t.irohJoinPlaceholder}
+                  className="w-full rounded-xl border border-white/15 bg-slate-950 px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const pasted = await pasteTextSafe();
+                    if (pasted) setIrohInput(pasted.trim());
+                  }}
+                  className="shrink-0 rounded-xl border border-white/15 bg-white/5 p-2.5 text-slate-300 hover:bg-white/10"
+                  title={t.p2pPasteBtn}
+                >
+                  <ClipboardPaste className="h-4 w-4" />
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={busyIroh || !irohInput.trim()}
+                onClick={startIrohJoin}
+                className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-5 py-2.5 text-xs font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
+              >
+                {busyIroh ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                {t.irohJoinBtn}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3">
+                <span className="text-xs font-bold text-emerald-200">
+                  ● Iroh {iroh.roomCode ? `(${iroh.roomCode})` : ''}
+                </span>
+                <button
+                  type="button"
+                  disabled={busyIroh}
+                  onClick={stopIroh}
+                  className="flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/20 px-3.5 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  {t.irohStopBtn}
+                </button>
+              </div>
+              {iroh.localAddr && (
+                <CopyBox
+                  label={t.p2pLocalJavaLabel}
+                  value={iroh.localAddr}
+                  copied={copiedKey === 'iroh-local'}
+                  copyLabel={t.copy}
+                  copiedLabel={t.copied}
+                  qrTitle={t.qrCodeTitle}
+                  onCopy={() => copyText('iroh-local', iroh.localAddr!)}
+                  onQr={() => setQrModal({ title: t.p2pLocalJavaLabel, subtitle: t.irohJoinHowTo, value: iroh.localAddr! })}
+                />
+              )}
+              <p className="text-xs text-slate-300">{t.irohJoinHowTo}</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {iroh?.lastError && !iroh.running && (
+        <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
+          {iroh.lastError}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderBYOVPSCard = () => {
+    const vpsRelayCmd = `./sekailab-daemon-linux-amd64 --relay --relay-port ${Number.parseInt(vpsCtrlPort, 10) || 25590} --relay-secret "${vpsSecret.trim() || 'CHANGE_ME_SECRET'}" --relay-java-port ${Number.parseInt(vpsRemoteJava, 10) || 25565} --relay-bedrock-port ${Number.parseInt(vpsRemoteBedrock, 10) || 19132}`;
+    return (
+      <div className="glass-panel rounded-3xl border border-amber-500/30 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Server className="h-5 w-5 text-amber-400" />
+              <h3 className="text-base font-bold text-white">{t.byovpsTitle}</h3>
+              <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                {t.byovpsBadge}
+              </span>
+              {byovps?.running && typeof byovps.latencyMs === 'number' && byovps.latencyMs > 0 && (
+                <PingPill label="VPS" ms={byovps.latencyMs} />
+              )}
+            </div>
+            <p className="mt-1 text-xs text-slate-400">{t.byovpsDesc}</p>
+          </div>
+
+          {!byovps?.running ? (
+            <button
+              type="button"
+              disabled={busyVps || !vpsHost.trim() || !vpsSecret.trim()}
+              onClick={startBYOVPS}
+              className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-2.5 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:brightness-110 disabled:opacity-50"
+            >
+              {busyVps ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
+              {t.byovpsStartBtn}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busyVps}
+              onClick={stopBYOVPS}
+              className="flex items-center gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/20 px-5 py-2.5 text-sm font-semibold text-rose-200 hover:bg-rose-500/30"
+            >
+              <Square className="h-4 w-4 fill-current" />
+              {t.byovpsStopBtn}
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.byovpsHostLabel}</label>
+            <input
+              value={vpsHost}
+              onChange={(e) => setVpsHost(e.target.value)}
+              placeholder={t.byovpsHostPlaceholder}
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white outline-none focus:border-amber-400"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.byovpsCtrlPortLabel}</label>
+            <input
+              type="number"
+              value={vpsCtrlPort}
+              onChange={(e) => setVpsCtrlPort(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white outline-none focus:border-amber-400"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.byovpsSecretLabel}</label>
+            <input
+              type="password"
+              value={vpsSecret}
+              onChange={(e) => setVpsSecret(e.target.value)}
+              placeholder={t.byovpsSecretPlaceholder}
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white outline-none focus:border-amber-400"
+            />
+          </div>
+        </div>
+
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.byovpsRemoteJavaLabel}</label>
+            <input
+              type="number"
+              value={vpsRemoteJava}
+              onChange={(e) => setVpsRemoteJava(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white outline-none focus:border-amber-400"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">{t.byovpsRemoteBedrockLabel}</label>
+            <input
+              type="number"
+              value={vpsRemoteBedrock}
+              onChange={(e) => setVpsRemoteBedrock(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white outline-none focus:border-amber-400"
+            />
+          </div>
+        </div>
+
+        {byovps?.running && (byovps.javaAddress || byovps.bedrockAddress) && (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {byovps.javaAddress && (
+              <CopyBox
+                label={t.byovpsJavaAddrLabel}
+                value={byovps.javaAddress}
+                copied={copiedKey === 'vps-java'}
+                copyLabel={t.copy}
+                copiedLabel={t.copied}
+                qrTitle={t.qrCodeTitle}
+                onCopy={() => copyText('vps-java', byovps.javaAddress!)}
+                onQr={() => setQrModal({ title: t.byovpsJavaAddrLabel, subtitle: byovps.javaAddress!, value: byovps.javaAddress! })}
+              />
+            )}
+            {byovps.bedrockAddress && (
+              <CopyBox
+                label={t.byovpsBedrockAddrLabel}
+                value={byovps.bedrockAddress}
+                copied={copiedKey === 'vps-bedrock'}
+                copyLabel={t.copy}
+                copiedLabel={t.copied}
+                qrTitle={t.qrCodeTitle}
+                onCopy={() => copyText('vps-bedrock', byovps.bedrockAddress!)}
+                onQr={() => setQrModal({ title: t.byovpsBedrockAddrLabel, subtitle: byovps.bedrockAddress!, value: byovps.bedrockAddress! })}
+              />
+            )}
+          </div>
+        )}
+
+        <div className="mt-3 rounded-2xl border border-white/10 bg-slate-950/70 p-3">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-300">
+            <span>{t.byovpsVpsCmdLabel}</span>
+            <button
+              type="button"
+              onClick={() => copyText('vps-cmd', vpsRelayCmd)}
+              className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
+            >
+              {copiedKey === 'vps-cmd' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              {copiedKey === 'vps-cmd' ? t.copied : t.copy}
+            </button>
+          </div>
+          <code className="mt-1.5 block break-all font-mono text-[11px] text-amber-200">{vpsRelayCmd}</code>
+          <p className="mt-1.5 text-[11px] text-slate-400">{t.byovpsVpsCmdHint}</p>
+        </div>
+
+        {byovps?.lastError && !byovps.running && (
+          <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
+            {byovps.lastError}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderE4mcCard = () => (
     <div className="glass-panel rounded-3xl border border-emerald-500/25 p-5">
@@ -1500,6 +2129,10 @@ export const NetworkPage: React.FC<Props> = ({
 
       {/* Primary Direct P2P (Host Room / Join Friend) */}
       {renderP2PCard()}
+
+      {/* Relay-First Iroh / dumbpipe & Bring Your Own VPS Bridges */}
+      {!isPureBedrock && renderIrohCard()}
+      {renderBYOVPSCard()}
 
       {/* Client-Free Tunnels (friends do NOT need SekaiLab MC installed) */}
       {isPureJava ? (

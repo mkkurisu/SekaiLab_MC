@@ -133,6 +133,9 @@ export interface AndroidBridge {
   copyToClipboard?: (text: string) => boolean;
   readFromClipboard?: () => string;
   saveTextFile?: (filename: string, content: string) => boolean;
+  saveImageFile?: (filename: string, base64Data: string) => boolean;
+  copyImageToClipboard?: (filename: string, base64Data: string) => boolean;
+  shareImageFile?: (filename: string, base64Data: string) => boolean;
   openExternalUrl?: (url: string) => boolean;
   setMonitorTarget?: (baseUrl: string, token: string) => void;
   stopLocalService(): void;
@@ -215,4 +218,151 @@ export async function pasteTextSafe(): Promise<string> {
     // ignore clipboard permission errors
   }
   return '';
+}
+
+function sanitizeImageFilename(raw: string): string {
+  const clean = raw.replace(/[\\/:*?"<>|\r\n]+/g, '_').trim() || 'sekailab-image.png';
+  if (/\.(png|jpe?g|webp)$/i.test(clean)) return clean;
+  return `${clean}.png`;
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+    reader.readAsDataURL(blob);
+  });
+  const commaIdx = dataUrl.indexOf(',');
+  return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const parts = dataUrl.split(',');
+  const header = parts[0] || '';
+  const body = parts[1] || '';
+  const mimeMatch = header.match(/data:([^;]+);/i);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+  const binStr = atob(body);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+export async function normalizeImageInput(input: Blob | string): Promise<{ blob: Blob; base64: string }> {
+  if (typeof input === 'string') {
+    const commaIdx = input.indexOf(',');
+    const base64 = commaIdx >= 0 ? input.slice(commaIdx + 1) : input;
+    const blob = dataUrlToBlob(input.startsWith('data:') ? input : `data:image/png;base64,${input}`);
+    return { blob, base64 };
+  }
+  const base64 = await blobToBase64(input);
+  return { blob: input, base64 };
+}
+
+export function canShareImage(): boolean {
+  const bridge = getAndroidBridge();
+  if (bridge?.shareImageFile) return true;
+  return typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+}
+
+export async function saveImageSafe(filename: string, input: Blob | string): Promise<'saved' | 'cancelled'> {
+  const cleanName = sanitizeImageFilename(filename);
+  const { blob, base64 } = await normalizeImageInput(input);
+
+  const bridge = getAndroidBridge();
+  if (bridge?.saveImageFile) {
+    try {
+      if (bridge.saveImageFile(cleanName, base64)) {
+        return 'saved';
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const w = window as unknown as {
+    go?: { main?: { App?: { SaveImageFile?: (fname: string, b64: string) => Promise<string> } } };
+  };
+  if (w.go?.main?.App?.SaveImageFile) {
+    try {
+      const savedPath = await w.go.main.App.SaveImageFile(cleanName, base64);
+      return savedPath ? 'saved' : 'cancelled';
+    } catch {
+      // fall through to browser download
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = cleanName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  return 'saved';
+}
+
+export async function copyImageSafe(
+  filename: string,
+  blob: Blob,
+  dataUrl?: string,
+): Promise<'copied' | 'saved' | 'cancelled'> {
+  const cleanName = sanitizeImageFilename(filename);
+  const bridge = getAndroidBridge();
+  if (bridge?.copyImageToClipboard) {
+    try {
+      const base64 = dataUrl && dataUrl.includes(',') ? dataUrl.split(',')[1] : await blobToBase64(blob);
+      if (bridge.copyImageToClipboard(cleanName, base64)) {
+        return 'copied';
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  try {
+    const ClipItemCtor = (window as unknown as { ClipboardItem?: typeof ClipboardItem }).ClipboardItem;
+    if (navigator.clipboard && 'write' in navigator.clipboard && ClipItemCtor) {
+      await navigator.clipboard.write([new ClipItemCtor({ 'image/png': blob })]);
+      return 'copied';
+    }
+  } catch {
+    // fall through to save
+  }
+
+  return saveImageSafe(cleanName, blob);
+}
+
+export async function shareImageSafe(filename: string, input: Blob | string): Promise<boolean> {
+  const cleanName = sanitizeImageFilename(filename);
+  const { blob, base64 } = await normalizeImageInput(input);
+
+  const bridge = getAndroidBridge();
+  if (bridge?.shareImageFile) {
+    try {
+      if (bridge.shareImageFile(cleanName, base64)) {
+        return true;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      const file = new File([blob], cleanName, { type: blob.type || 'image/png' });
+      const canShareFn = (navigator as unknown as { canShare?: (data: ShareData) => boolean }).canShare;
+      if (!canShareFn || canShareFn({ files: [file] })) {
+        await navigator.share({ files: [file], title: cleanName });
+        return true;
+      }
+    }
+  } catch {
+    // cancelled or unsupported
+  }
+  return false;
 }

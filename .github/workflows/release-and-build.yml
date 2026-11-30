@@ -120,6 +120,30 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o build/bin/sekailab-daemon-linux-amd64 ./cmd/sekailab-daemon
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o build/bin/sekailab-daemon-linux-arm64 ./cmd/sekailab-daemon
 
+      - name: Package Linux .deb, .rpm, and .tar.gz
+        run: |
+          export PATH="$HOME/go/bin:$PATH"
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_VER="${GITHUB_REF_NAME#v}"
+          else
+            RAW_VER="0.1.0-dev"
+          fi
+          export VERSION="$RAW_VER"
+          nfpm pkg --config packaging/nfpm-amd64.yaml --packager deb --target "build/bin/sekailab-mc_${VERSION}_amd64.deb"
+          nfpm pkg --config packaging/nfpm-amd64.yaml --packager rpm --target "build/bin/sekailab-mc_${VERSION}_amd64.rpm"
+          STAGE_DIR=$(mktemp -d)
+          PKG_DIR="$STAGE_DIR/sekailab-mc-${VERSION}-linux-amd64"
+          mkdir -p "$PKG_DIR"
+          cp build/bin/SekaiLab-MC-linux-amd64 "$PKG_DIR/sekailab-mc"
+          cp build/bin/sekailab-daemon-linux-amd64 "$PKG_DIR/sekailab-daemon"
+          cp packaging/sekailab-mc.desktop "$PKG_DIR/sekailab-mc.desktop"
+          [ -f README.md ] && cp README.md "$PKG_DIR/"
+          [ -f LICENSE ] && cp LICENSE "$PKG_DIR/"
+          chmod +x "$PKG_DIR/sekailab-mc" "$PKG_DIR/sekailab-daemon"
+          tar -C "$STAGE_DIR" -czf "build/bin/sekailab-mc_${VERSION}_linux_amd64.tar.gz" "sekailab-mc-${VERSION}-linux-amd64"
+          rm -rf "$STAGE_DIR"
+
       - uses: actions/upload-artifact@v4
         with:
           name: sekailab-mc-linux
@@ -127,6 +151,9 @@ jobs:
             build/bin/SekaiLab-MC-linux-amd64
             build/bin/sekailab-daemon-linux-amd64
             build/bin/sekailab-daemon-linux-arm64
+            build/bin/sekailab-mc_*.deb
+            build/bin/sekailab-mc_*.rpm
+            build/bin/sekailab-mc_*_linux_amd64.tar.gz
 
   build-android:
     needs: build-frontend
@@ -166,6 +193,15 @@ jobs:
               chmod +x android/app/src/main/jniLibs/arm64-v8a/libpwrp_cli.so || true
             fi
             rm -rf "$TMP_PWRP"
+          fi
+          DUMBPIPE_URL=$(curl -fsSL https://api.github.com/repos/n0-computer/dumbpipe/releases/latest | jq -r '.assets[] | select(.name | test("linux-aarch64\\.tar\\.gz$")) | .browser_download_url' | head -n1 || true)
+          if [ -n "$DUMBPIPE_URL" ] && [ "$DUMBPIPE_URL" != "null" ]; then
+            TMP_DP=$(mktemp -d)
+            if curl -fSL -o "$TMP_DP/dumbpipe.tar.gz" "$DUMBPIPE_URL"; then
+              tar -xzf "$TMP_DP/dumbpipe.tar.gz" -C "$TMP_DP" && find "$TMP_DP" -name dumbpipe -type f -exec mv {} android/app/src/main/jniLibs/arm64-v8a/libdumbpipe.so \; || true
+              chmod +x android/app/src/main/jniLibs/arm64-v8a/libdumbpipe.so || true
+            fi
+            rm -rf "$TMP_DP"
           fi
 
       - uses: actions/setup-java@v4

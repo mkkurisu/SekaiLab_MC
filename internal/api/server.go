@@ -46,6 +46,8 @@ type Server struct {
 	e4mc     *network.E4mcManager
 	pinggy   *network.PinggyManager
 	p2p      *network.P2PManager
+	iroh     *network.IrohManager
+	byovps   *network.VPSBridgeManager
 	staticFS fs.FS
 
 	upgrader websocket.Upgrader
@@ -77,6 +79,8 @@ func NewServer(store *storage.Store, manager *engine.Manager, playit *network.Pl
 		e4mc:             network.NewE4mcManager(),
 		pinggy:           network.NewPinggyManager(),
 		p2p:              network.NewP2PManager(),
+		iroh:             network.NewIrohManager(store.BinDir()),
+		byovps:           network.NewVPSBridgeManager(),
 		staticFS:         staticFS,
 		shutdownCh:       make(chan struct{}),
 		versionsCache:    make(map[models.EngineType]cachedVersionList),
@@ -212,6 +216,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.p2p != nil {
 		stopMgr(s.p2p.Stop)
 	}
+	if s.iroh != nil {
+		stopMgr(s.iroh.Stop)
+	}
+	if s.byovps != nil {
+		stopMgr(s.byovps.Stop)
+	}
 	if s.e4mc != nil {
 		stopMgr(s.e4mc.Stop)
 	}
@@ -302,6 +312,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/servers/{id}/skins", s.handleListCustomSkins)
 	mux.HandleFunc("GET /api/skins/gallery", s.handleSearchOnlineSkins)
 	mux.HandleFunc("GET /api/skins/preview", s.handleRenderOnlineSkinPreview)
+	mux.HandleFunc("GET /api/skins/download", s.handleDownloadOnlineSkin)
 	mux.HandleFunc("POST /api/servers/{id}/skins/upload-png", s.handleUploadCustomPNGSkin)
 	mux.HandleFunc("POST /api/servers/{id}/skins/import-online", s.handleImportOnlineSkin)
 	mux.HandleFunc("POST /api/servers/{id}/skins/apply", s.handleApplyCustomSkin)
@@ -359,6 +370,14 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/network/bore/status", s.handleBoreStatus)
 	mux.HandleFunc("POST /api/network/bore/start", s.handleBoreStart)
 	mux.HandleFunc("POST /api/network/bore/stop", s.handleBoreStop)
+	mux.HandleFunc("GET /api/network/iroh/status", s.handleIrohStatus)
+	mux.HandleFunc("POST /api/network/iroh/install", s.handleIrohInstall)
+	mux.HandleFunc("POST /api/network/iroh/host", s.handleIrohHost)
+	mux.HandleFunc("POST /api/network/iroh/join", s.handleIrohJoin)
+	mux.HandleFunc("POST /api/network/iroh/stop", s.handleIrohStop)
+	mux.HandleFunc("GET /api/network/byovps/status", s.handleBYOVPSStatus)
+	mux.HandleFunc("POST /api/network/byovps/start", s.handleBYOVPSStart)
+	mux.HandleFunc("POST /api/network/byovps/stop", s.handleBYOVPSStop)
 	mux.HandleFunc("POST /api/network/tunnel/auto-start", s.handleAutoStartTunnel)
 
 	// WebSocket Console
@@ -430,7 +449,7 @@ func shouldGzipRequest(r *http.Request) bool {
 		return false
 	}
 	p := strings.ToLower(r.URL.Path)
-	if strings.HasPrefix(p, "/packs/") || strings.HasPrefix(p, "/api/skins/preview") || strings.HasSuffix(p, "/image") || strings.HasSuffix(p, "/thumbnail") || strings.HasSuffix(p, "/export") || strings.HasSuffix(p, "/export-mrpack") {
+	if strings.HasPrefix(p, "/packs/") || strings.HasPrefix(p, "/api/skins/preview") || strings.HasPrefix(p, "/api/skins/download") || strings.HasSuffix(p, "/image") || strings.HasSuffix(p, "/thumbnail") || strings.HasSuffix(p, "/export") || strings.HasSuffix(p, "/export-mrpack") {
 		return false
 	}
 	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".ico", ".zip", ".jar", ".mcpack", ".mcaddon", ".gz", ".woff2"} {
@@ -600,6 +619,8 @@ func (s *Server) handleOverviewLive(w http.ResponseWriter, r *http.Request) {
 		"e4mc":     s.e4mc.Status(),
 		"pinggy":   s.pinggy.Status(),
 		"p2p":      s.p2p.Status(),
+		"iroh":     s.iroh.Status(),
+		"byovps":   s.byovps.Status(),
 	})
 }
 
@@ -849,12 +870,21 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		APIPort          *int    `json:"apiPort"`
-		RemoteEnabled    *bool   `json:"remoteEnabled"`
-		Language         *string `json:"language"`
-		JavaPath         *string `json:"javaPath"`
-		PlayitAutoStart  *bool   `json:"playitAutoStart"`
-		CurseForgeAPIKey *string `json:"curseforgeApiKey"`
+		APIPort                *int    `json:"apiPort"`
+		RemoteEnabled          *bool   `json:"remoteEnabled"`
+		Language               *string `json:"language"`
+		JavaPath               *string `json:"javaPath"`
+		PlayitAutoStart        *bool   `json:"playitAutoStart"`
+		CurseForgeAPIKey       *string `json:"curseforgeApiKey"`
+		P2PTurnEnabled         *bool   `json:"p2pTurnEnabled"`
+		P2PTurnURL             *string `json:"p2pTurnUrl"`
+		P2PTurnUser            *string `json:"p2pTurnUser"`
+		P2PTurnPass            *string `json:"p2pTurnPass"`
+		CloudflareTurnTokenID  *string `json:"cloudflareTurnTokenId"`
+		CloudflareTurnAPIToken *string `json:"cloudflareTurnApiToken"`
+		BYOVPSHost             *string `json:"byovpsHost"`
+		BYOVPSPort             *int    `json:"byovpsPort"`
+		BYOVPSSecret           *string `json:"byovpsSecret"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -880,6 +910,34 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.CurseForgeAPIKey != nil {
 			cfg.CurseForgeAPIKey = strings.TrimSpace(*body.CurseForgeAPIKey)
+		}
+		if body.P2PTurnEnabled != nil {
+			v := *body.P2PTurnEnabled
+			cfg.P2PTurnEnabled = &v
+		}
+		if body.P2PTurnURL != nil {
+			cfg.P2PTurnURL = strings.TrimSpace(*body.P2PTurnURL)
+		}
+		if body.P2PTurnUser != nil {
+			cfg.P2PTurnUser = strings.TrimSpace(*body.P2PTurnUser)
+		}
+		if body.P2PTurnPass != nil {
+			cfg.P2PTurnPass = *body.P2PTurnPass
+		}
+		if body.CloudflareTurnTokenID != nil {
+			cfg.CloudflareTurnTokenID = strings.TrimSpace(*body.CloudflareTurnTokenID)
+		}
+		if body.CloudflareTurnAPIToken != nil {
+			cfg.CloudflareTurnAPIToken = strings.TrimSpace(*body.CloudflareTurnAPIToken)
+		}
+		if body.BYOVPSHost != nil {
+			cfg.BYOVPSHost = strings.TrimSpace(*body.BYOVPSHost)
+		}
+		if body.BYOVPSPort != nil && *body.BYOVPSPort > 0 && *body.BYOVPSPort <= 65535 {
+			cfg.BYOVPSPort = *body.BYOVPSPort
+		}
+		if body.BYOVPSSecret != nil {
+			cfg.BYOVPSSecret = strings.TrimSpace(*body.BYOVPSSecret)
 		}
 	})
 	if err != nil {
@@ -1805,6 +1863,50 @@ func (s *Server) handleRenderOnlineSkinPreview(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write(rendered)
 }
 
+func (s *Server) handleDownloadOnlineSkin(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	rawURL := strings.TrimSpace(q.Get("url"))
+	hash := strings.TrimSpace(q.Get("hash"))
+	baseName := addons.SanitizeSkinName(q.Get("name"))
+	if baseName == "" || baseName == "skin" {
+		if h := addons.ExtractTextureHash(hash); h != "" && len(h) >= 8 {
+			baseName = "skin_" + h[:8]
+		} else {
+			baseName = "skin"
+		}
+	}
+
+	rawBytes, err := addons.DownloadOnlineSkinPNG(r.Context(), hash, rawURL)
+	if err != nil {
+		status := http.StatusBadGateway
+		if isDisallowedSkinInputErr(hash, err) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+
+	contentType := http.DetectContentType(rawBytes)
+	ext := ".png"
+	switch contentType {
+	case "image/webp":
+		ext = ".webp"
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/gif":
+		ext = ".gif"
+	case "image/png":
+		ext = ".png"
+	default:
+		contentType = "image/png"
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s%s"`, baseName, ext))
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(rawBytes)
+}
+
 func (s *Server) handleImportOnlineSkin(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	inst, err := s.store.GetInstance(id)
@@ -2003,33 +2105,63 @@ func (s *Server) handleServeCustomSkinImage(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		rawName = r.PathValue("name")
 	}
+	safeTarget := addons.SanitizeSkinName(rawName)
+	asAttachment := r.URL.Query().Get("download") == "1"
+
 	imgPath := addons.BedrockSkinPNGPath(inst, rawName)
-	if _, err := os.Stat(imgPath); err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	if r.URL.Query().Get("preview") == "1" {
-		if rawPNG, rErr := os.ReadFile(imgPath); rErr == nil {
-			variant := strings.TrimSpace(r.URL.Query().Get("variant"))
-			if variant == "" {
-				safeTarget := addons.SanitizeSkinName(rawName)
-				for _, item := range addons.ListBedrockSkins(inst) {
-					if strings.EqualFold(item.Name, safeTarget) {
-						variant = item.Variant
-						break
+	if _, statErr := os.Stat(imgPath); statErr == nil {
+		if r.URL.Query().Get("preview") == "1" {
+			if rawPNG, rErr := os.ReadFile(imgPath); rErr == nil {
+				variant := strings.TrimSpace(r.URL.Query().Get("variant"))
+				if variant == "" {
+					for _, item := range addons.ListBedrockSkins(inst) {
+						if strings.EqualFold(item.Name, safeTarget) {
+							variant = item.Variant
+							break
+						}
 					}
 				}
-			}
-			if rendered, renErr := addons.RenderSkinFrontPreviewPNG(rawPNG, strings.EqualFold(variant, "slim"), 256); renErr == nil {
-				w.Header().Set("Content-Type", "image/png")
-				w.Header().Set("Cache-Control", "no-cache")
-				_, _ = w.Write(rendered)
-				return
+				if rendered, renErr := addons.RenderSkinFrontPreviewPNG(rawPNG, strings.EqualFold(variant, "slim"), 256); renErr == nil {
+					w.Header().Set("Content-Type", "image/png")
+					w.Header().Set("Cache-Control", "no-cache")
+					_, _ = w.Write(rendered)
+					return
+				}
 			}
 		}
+		w.Header().Set("Content-Type", "image/png")
+		if asAttachment {
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.png"`, safeTarget))
+		}
+		http.ServeFile(w, r, imgPath)
+		return
 	}
-	w.Header().Set("Content-Type", "image/png")
-	http.ServeFile(w, r, imgPath)
+
+	if addons.SkinModeForEngine(inst.Engine) == "skinsrestorer" {
+		var texURL string
+		for _, item := range addons.ListCustomSkins(inst) {
+			if strings.EqualFold(item.Name, rawName) || strings.EqualFold(addons.SanitizeSkinName(item.Name), safeTarget) {
+				texURL = item.TextureURL
+				break
+			}
+		}
+		if strings.TrimSpace(texURL) != "" {
+			rawPNG, dlErr := addons.DownloadOnlineSkinPNG(r.Context(), "", texURL)
+			if dlErr != nil {
+				writeError(w, http.StatusBadGateway, dlErr.Error())
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			if asAttachment {
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.png"`, safeTarget))
+			}
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			_, _ = w.Write(rawPNG)
+			return
+		}
+	}
+
+	http.NotFound(w, r)
 }
 
 func (s *Server) handleExportBedrockSkinPack(w http.ResponseWriter, r *http.Request) {
@@ -2834,12 +2966,19 @@ func (s *Server) handleP2PHost(w http.ResponseWriter, r *http.Request) {
 	if body.WantBedrock && body.LocalBedrockPort <= 0 {
 		body.LocalBedrockPort = 19132
 	}
+	cfg := s.store.GetConfig()
+	var turnServers []network.TURNServerConfig
+	if cfg.TURNRelayEnabled() {
+		turnServers = network.ResolveTURNConfigs(r.Context(), cfg)
+	}
 	st, err := s.p2p.StartHost(network.P2PHostOptions{
 		ServerName:       body.ServerName,
 		LocalJavaPort:    body.LocalJavaPort,
 		LocalBedrockPort: body.LocalBedrockPort,
 		WantJava:         body.WantJava,
 		WantBedrock:      body.WantBedrock,
+		TURNServers:      turnServers,
+		DisableTURN:      !cfg.TURNRelayEnabled(),
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -2863,11 +3002,18 @@ func (s *Server) handleP2PJoin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	cfg := s.store.GetConfig()
+	var turnServers []network.TURNServerConfig
+	if cfg.TURNRelayEnabled() {
+		turnServers = network.ResolveTURNConfigs(r.Context(), cfg)
+	}
 	st, err := s.p2p.StartJoin(network.P2PJoinOptions{
 		RoomCode:             body.RoomCode,
 		PeerName:             body.PeerName,
 		PreferredJavaPort:    body.PreferredJavaPort,
 		PreferredBedrockPort: body.PreferredBedrockPort,
+		TURNServers:          turnServers,
+		DisableTURN:          !cfg.TURNRelayEnabled(),
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -3042,6 +3188,176 @@ func (s *Server) handleWSConsole(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *Server) handleIrohStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.iroh.Status())
+}
+
+func (s *Server) handleIrohInstall(w http.ResponseWriter, r *http.Request) {
+	st, err := s.iroh.Install(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleIrohHost(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ServerID   string `json:"serverId"`
+		LocalPort  int    `json:"localPort"`
+		ServerName string `json:"serverName"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if body.ServerID != "" {
+		if inst, err := s.store.GetInstance(body.ServerID); err == nil {
+			if inst.Engine == models.EngineBDS || inst.Engine == models.EnginePowerNukkitX {
+				writeError(w, http.StatusBadRequest, "Iroh/dumbpipe yalnizca Java Edition (TCP) sunucularini destekler")
+				return
+			}
+			if body.LocalPort <= 0 {
+				body.LocalPort = inst.JavaPort
+			}
+			if strings.TrimSpace(body.ServerName) == "" {
+				body.ServerName = inst.Name
+			}
+		}
+	}
+	if body.LocalPort <= 0 {
+		body.LocalPort = 25565
+	}
+	st, err := s.iroh.StartHost(body.LocalPort, body.ServerName)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleIrohJoin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TicketOrCode  string `json:"ticketOrCode"`
+		RoomCode      string `json:"roomCode"`
+		Ticket        string `json:"ticket"`
+		PreferredPort int    `json:"preferredPort"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	input := strings.TrimSpace(body.TicketOrCode)
+	if input == "" {
+		input = strings.TrimSpace(body.RoomCode)
+	}
+	if input == "" {
+		input = strings.TrimSpace(body.Ticket)
+	}
+	st, err := s.iroh.StartJoin(input, body.PreferredPort)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleIrohStop(w http.ResponseWriter, r *http.Request) {
+	_ = s.iroh.Stop()
+	writeJSON(w, http.StatusOK, s.iroh.Status())
+}
+
+func (s *Server) handleBYOVPSStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.byovps.Status())
+}
+
+func (s *Server) handleBYOVPSStart(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ServerID          string `json:"serverId"`
+		VPSHost           string `json:"vpsHost"`
+		ControlPort       int    `json:"controlPort"`
+		Secret            string `json:"secret"`
+		LocalJavaPort     int    `json:"localJavaPort"`
+		LocalBedrockPort  int    `json:"localBedrockPort"`
+		RemoteJavaPort    int    `json:"remoteJavaPort"`
+		RemoteBedrockPort int    `json:"remoteBedrockPort"`
+		WantJava          *bool  `json:"wantJava"`
+		WantBedrock       *bool  `json:"wantBedrock"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	cfg := s.store.GetConfig()
+	if strings.TrimSpace(body.VPSHost) == "" {
+		body.VPSHost = cfg.BYOVPSHost
+	}
+	if body.ControlPort <= 0 {
+		body.ControlPort = cfg.BYOVPSPort
+	}
+	if body.ControlPort <= 0 {
+		body.ControlPort = 25590
+	}
+	if strings.TrimSpace(body.Secret) == "" {
+		body.Secret = cfg.BYOVPSSecret
+	}
+
+	if body.ServerID != "" {
+		if inst, err := s.store.GetInstance(body.ServerID); err == nil {
+			isPureBedrock := inst.Engine == models.EngineBDS || inst.Engine == models.EnginePowerNukkitX
+			if body.LocalJavaPort <= 0 && !isPureBedrock {
+				body.LocalJavaPort = inst.JavaPort
+			}
+			if body.LocalBedrockPort <= 0 && (isPureBedrock || inst.CrossPlay.Enabled) {
+				body.LocalBedrockPort = inst.BedrockPort
+			}
+		}
+	}
+
+	if body.WantJava != nil && !*body.WantJava {
+		body.LocalJavaPort = 0
+	}
+	if body.WantBedrock != nil && !*body.WantBedrock {
+		body.LocalBedrockPort = 0
+	}
+	if body.LocalJavaPort <= 0 && body.LocalBedrockPort <= 0 {
+		if body.WantBedrock != nil && *body.WantBedrock {
+			body.LocalBedrockPort = 19132
+		} else {
+			body.LocalJavaPort = 25565
+		}
+	}
+
+	if strings.TrimSpace(body.VPSHost) != "" || strings.TrimSpace(body.Secret) != "" {
+		_, _ = s.store.UpdateConfig(func(c *models.AppConfig) {
+			if strings.TrimSpace(body.VPSHost) != "" {
+				c.BYOVPSHost = strings.TrimSpace(body.VPSHost)
+			}
+			if body.ControlPort > 0 && body.ControlPort <= 65535 {
+				c.BYOVPSPort = body.ControlPort
+			}
+			if strings.TrimSpace(body.Secret) != "" {
+				c.BYOVPSSecret = strings.TrimSpace(body.Secret)
+			}
+		})
+	}
+
+	st, err := s.byovps.Start(network.VPSBridgeOptions{
+		VPSHost:           body.VPSHost,
+		ControlPort:       body.ControlPort,
+		Secret:            body.Secret,
+		LocalJavaPort:     body.LocalJavaPort,
+		LocalBedrockPort:  body.LocalBedrockPort,
+		RemoteJavaPort:    body.RemoteJavaPort,
+		RemoteBedrockPort: body.RemoteBedrockPort,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleBYOVPSStop(w http.ResponseWriter, r *http.Request) {
+	_ = s.byovps.Stop()
+	writeJSON(w, http.StatusOK, s.byovps.Status())
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {

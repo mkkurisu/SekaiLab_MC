@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SekaiLab MC
+Comment=Cross-platform Minecraft Java & Bedrock local server manager
+Exec=/usr/bin/sekailab-mc
+Icon=sekailab-mc
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=SekaiLab MC

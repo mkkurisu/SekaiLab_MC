@@ -91,6 +91,15 @@ export interface AppConfig {
   javaPath?: string;
   playitAutoStart: boolean;
   curseforgeApiKey?: string;
+  p2pTurnEnabled?: boolean;
+  p2pTurnUrl?: string;
+  p2pTurnUser?: string;
+  p2pTurnPass?: string;
+  cloudflareTurnTokenId?: string;
+  cloudflareTurnApiToken?: string;
+  byovpsHost?: string;
+  byovpsPort?: number;
+  byovpsSecret?: string;
 }
 
 export interface ConsoleLine {
@@ -364,7 +373,9 @@ export interface P2PPeerInfo {
 export interface P2PState {
   running: boolean;
   mode: '' | 'host' | 'join' | string;
-  phase: 'idle' | 'discovering' | 'waiting' | 'punching' | 'connected' | 'reconnecting' | 'error' | string;
+  phase: 'idle' | 'discovering' | 'waiting' | 'punching' | 'relaying' | 'connected' | 'reconnecting' | 'error' | string;
+  transportMode?: 'direct' | 'turn-relay' | string;
+  relayServer?: string;
   roomCode?: string;
   serverName?: string;
   natType?: 'cone' | 'symmetric' | 'unknown' | string;
@@ -395,6 +406,33 @@ export interface AutoTunnelResult {
   bore?: BoreState;
 }
 
+export interface IrohState {
+  installed: boolean;
+  running: boolean;
+  mode: '' | 'host' | 'join' | string;
+  ticket?: string;
+  roomCode?: string;
+  localPort?: number;
+  localAddr?: string;
+  binaryPath?: string;
+  logs?: string[];
+  lastError?: string;
+}
+
+export interface BYOVPSState {
+  running: boolean;
+  vpsHost?: string;
+  controlPort?: number;
+  remoteJavaPort?: number;
+  remoteBedrockPort?: number;
+  localJavaPort?: number;
+  localBedrockPort?: number;
+  javaAddress?: string;
+  bedrockAddress?: string;
+  latencyMs?: number;
+  lastError?: string;
+}
+
 export interface LiveOverview {
   servers: ServerInstance[];
   playit: TunnelState;
@@ -403,6 +441,8 @@ export interface LiveOverview {
   e4mc: E4mcState;
   pinggy: PinggyState;
   p2p: P2PState;
+  iroh?: IrohState;
+  byovps?: BYOVPSState;
 }
 
 export interface DepsEnsureStatus {

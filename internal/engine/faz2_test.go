@@ -562,3 +562,41 @@ func TestParseBareBangAndTellrawVersions(t *testing.T) {
 		t.Fatalf("unexpected BDS tellraw command: %s", bdsCmd)
 	}
 }
+
+func TestCleanCorruptPaperPatchCacheAndAndroidXms(t *testing.T) {
+	srvDir := t.TempDir()
+	for _, d := range []string{"cache", "versions", "world", "plugins", "worldlines"} {
+		if err := os.MkdirAll(filepath.Join(srvDir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(srvDir, d, "marker.dat"), []byte("data"), 0o644)
+	}
+
+	cleaned := cleanCorruptPaperPatchCache(srvDir)
+	if len(cleaned) != 2 {
+		t.Fatalf("expected cache & versions cleaned, got %v", cleaned)
+	}
+	for _, removed := range []string{"cache", "versions"} {
+		if _, err := os.Stat(filepath.Join(srvDir, removed)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s directory removed", removed)
+		}
+	}
+	for _, kept := range []string{"world", "plugins", "worldlines"} {
+		if _, err := os.Stat(filepath.Join(srvDir, kept, "marker.dat")); err != nil {
+			t.Fatalf("expected %s/marker.dat preserved: %v", kept, err)
+		}
+	}
+
+	t.Setenv("SEKAILAB_PLATFORM", "android")
+	args := buildJVMArgs(4096, models.JVMStandard, 21, models.EnginePaper)
+	foundXms512 := false
+	for _, a := range args {
+		if a == "-Xms512M" {
+			foundXms512 = true
+			break
+		}
+	}
+	if !foundXms512 {
+		t.Fatalf("expected Android -Xms512M cap, got %v", args)
+	}
+}

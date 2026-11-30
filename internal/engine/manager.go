@@ -67,9 +67,10 @@ type runningProc struct {
 	ecoIdleActive    bool
 	lastChatCmdAt    time.Time
 	backupMu         sync.Mutex
-	locateCh         chan models.SpawnCoords
-	locateFailCh     chan struct{}
-	spawnPinStarted  bool
+	locateCh           chan models.SpawnCoords
+	locateFailCh       chan struct{}
+	spawnPinStarted    bool
+	sawApplyingPatches bool
 }
 
 type consoleState struct {
@@ -546,6 +547,7 @@ func (m *Manager) startInternal(id string, fromWatchdog bool) error {
 		m.mu.Lock()
 		delete(m.procs, id)
 		wasStopping := proc.stopping
+		sawPatches := proc.sawApplyingPatches
 		lanCancel := proc.lanCancel
 		proc.lanCancel = nil
 		autoBackupCancel := proc.autoBackupCancel
@@ -584,6 +586,17 @@ func (m *Manager) startInternal(id string, fromWatchdog bool) error {
 				latest.LastError = waitErr.Error()
 			}
 			m.appendConsole(id, "ERROR", fmt.Sprintf(Tr("[SekaiLab MC] Sunucu beklenmedik şekilde kapandı: %s", "[SekaiLab MC] Server stopped unexpectedly: %s"), latest.LastError))
+
+			if (latest.Engine == models.EnginePaper || latest.Engine == models.EnginePurpur) &&
+				isCorruptPaperPatchFailure(sawPatches, errReason, latest.LastError) {
+				if cleaned := cleanCorruptPaperPatchCache(latest.Path); len(cleaned) > 0 {
+					m.appendConsole(id, "WARN", fmt.Sprintf(
+						Tr("[SekaiLab MC] Paper/Purpur yama (Applying patches) hatası nedeniyle bozuk önbellek klasörleri temizlendi (%s). Bir sonraki başlatmada temiz indirilip yamalanacaktır.",
+							"[SekaiLab MC] Cleaned corrupted Paper/Purpur patch cache (%s) after a patch failure. The next start will re-download and apply patches cleanly."),
+						strings.Join(cleaned, ", "),
+					))
+				}
+			}
 		} else {
 			latest.Status = models.StatusOffline
 			m.appendConsole(id, "INFO", Tr("[SekaiLab MC] Sunucu durduruldu.", "[SekaiLab MC] Server stopped."))
@@ -654,6 +667,13 @@ func (m *Manager) buildStartCommand(inst models.ServerInstance) (*exec.Cmd, erro
 			if env := javaEnvForBinary(javaInfo.Path); len(env) > 0 {
 				cmd.Env = env
 			}
+			if tmpDir := resolveWritableTmpDir(m.store.DataDir()); tmpDir != "" {
+				baseEnv := cmd.Env
+				if len(baseEnv) == 0 {
+					baseEnv = os.Environ()
+				}
+				cmd.Env = mergeCmdEnv(baseEnv, "TMPDIR", tmpDir)
+			}
 			return cmd, nil
 		}
 	}
@@ -670,7 +690,57 @@ func (m *Manager) buildStartCommand(inst models.ServerInstance) (*exec.Cmd, erro
 	if env := javaEnvForBinary(javaInfo.Path); len(env) > 0 {
 		cmd.Env = env
 	}
+	if tmpDir := resolveWritableTmpDir(m.store.DataDir()); tmpDir != "" {
+		baseEnv := cmd.Env
+		if len(baseEnv) == 0 {
+			baseEnv = os.Environ()
+		}
+		cmd.Env = mergeCmdEnv(baseEnv, "TMPDIR", tmpDir)
+	}
 	return cmd, nil
+}
+
+func mergeCmdEnv(base []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	replaced := false
+	for _, kv := range base {
+		if strings.HasPrefix(kv, prefix) {
+			out = append(out, prefix+val)
+			replaced = true
+		} else {
+			out = append(out, kv)
+		}
+	}
+	if !replaced {
+		out = append(out, prefix+val)
+	}
+	return out
+}
+
+func isCorruptPaperPatchFailure(sawPatches bool, summary, lastErr string) bool {
+	if sawPatches {
+		return true
+	}
+	combined := strings.ToLower(summary + " " + lastErr)
+	return strings.Contains(combined, "applying patches") ||
+		strings.Contains(combined, "failed to extract") ||
+		strings.Contains(combined, "hash mismatch") ||
+		strings.Contains(combined, "zipexception")
+}
+
+// cleanCorruptPaperPatchCache removes Paperclip's cache/ and versions/ directories without touching worlds, plugins, or server configs.
+func cleanCorruptPaperPatchCache(serverDir string) []string {
+	var cleaned []string
+	for _, sub := range []string{"cache", "versions"} {
+		target := filepath.Join(serverDir, sub)
+		if info, err := os.Stat(target); err == nil && info.IsDir() {
+			if os.RemoveAll(target) == nil {
+				cleaned = append(cleaned, sub)
+			}
+		}
+	}
+	return cleaned
 }
 
 func buildJVMArgs(memoryMB int, preset models.JVMPreset, javaMajor int, eng models.EngineType) []string {
@@ -678,11 +748,20 @@ func buildJVMArgs(memoryMB int, preset models.JVMPreset, javaMajor int, eng mode
 		memoryMB = 512
 	}
 	xms := memoryMB / 2
-	if memoryMB <= 3072 && xms > 1024 {
-		xms = 1024
-	}
-	if xms < 512 {
-		xms = 512
+	if DetectPlatformMode() == "android" {
+		if xms > 512 {
+			xms = 512
+		}
+		if xms < 256 {
+			xms = 256
+		}
+	} else {
+		if memoryMB <= 3072 && xms > 1024 {
+			xms = 1024
+		}
+		if xms < 512 {
+			xms = 512
+		}
 	}
 	base := []string{
 		fmt.Sprintf("-Xms%dM", xms),
@@ -962,12 +1041,18 @@ func (m *Manager) readStream(id string, r io.Reader, defaultLevel string) {
 }
 
 func (m *Manager) processLineEvents(id, line string) {
+	lowerLine := strings.ToLower(line)
 	m.mu.Lock()
 	var locCh chan models.SpawnCoords
 	var locFailCh chan struct{}
 	if proc, ok := m.procs[id]; ok {
 		locCh = proc.locateCh
 		locFailCh = proc.locateFailCh
+		if strings.Contains(lowerLine, "applying patches") || strings.Contains(lowerLine, "downloading vanilla jar") {
+			proc.sawApplyingPatches = true
+		} else if strings.Contains(lowerLine, "starting minecraft server") {
+			proc.sawApplyingPatches = false
+		}
 	}
 	m.mu.Unlock()
 
@@ -1015,6 +1100,7 @@ func (m *Manager) processLineEvents(id, line string) {
 				(strings.TrimSpace(inst.SpawnBiome) != "" || inst.SpawnCoords != nil)
 			if hasProc {
 				proc.lastNonEmptyAt = time.Now()
+				proc.sawApplyingPatches = false
 			}
 			if needSpawnPin {
 				proc.spawnPinStarted = true
