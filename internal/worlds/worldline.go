@@ -741,8 +741,12 @@ func SwitchWorldline(inst models.ServerInstance, targetNodeID string, autoSaveCu
 	}
 
 	snapDir := worldlineSnapshotsDir(inst)
-	targetSnap := filepath.Base(strings.TrimSpace(graph.Nodes[targetIdx].SnapshotFile))
-	if targetSnap == "" {
+	rawTargetSnap := strings.TrimSpace(graph.Nodes[targetIdx].SnapshotFile)
+	if rawTargetSnap == "" {
+		return models.WorldlineGraph{}, fmt.Errorf("secili dunya cizgisinin snapshot arsivi henuz olusturulmamis")
+	}
+	targetSnap := filepath.Base(rawTargetSnap)
+	if targetSnap == "" || targetSnap == "." || targetSnap == ".." {
 		return models.WorldlineGraph{}, fmt.Errorf("secili dunya cizgisinin snapshot arsivi henuz olusturulmamis")
 	}
 	targetSnapPath := filepath.Join(snapDir, targetSnap)
@@ -754,8 +758,12 @@ func SwitchWorldline(inst models.ServerInstance, targetNodeID string, autoSaveCu
 	if autoSaveCurrent && activeIdx >= 0 {
 		activeNode := &graph.Nodes[activeIdx]
 		activeWorld := firstNonEmptyWorldName(activeNode.WorldName, resolveActiveWorldName(inst))
-		activeSnap := filepath.Base(strings.TrimSpace(activeNode.SnapshotFile))
-		if activeSnap == "" {
+		rawActiveSnap := strings.TrimSpace(activeNode.SnapshotFile)
+		activeSnap := ""
+		if rawActiveSnap != "" {
+			activeSnap = filepath.Base(rawActiveSnap)
+		}
+		if activeSnap == "" || activeSnap == "." || activeSnap == ".." {
 			activeSnap = activeNode.ID + ".zip"
 		}
 		activeSnapPath := filepath.Join(snapDir, activeSnap)

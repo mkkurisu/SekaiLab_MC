@@ -55,11 +55,13 @@ type PackageManifest struct {
 	SourceOS        string          `json:"sourceOS"`
 	SourceArch      string          `json:"sourceArch"`
 	Server          *ServerSnapshot `json:"server,omitempty"`
-	WorldName       string          `json:"worldName,omitempty"`
-	Edition         string          `json:"edition,omitempty"` // "java" or "bedrock"
-	FileCount       int             `json:"fileCount"`
-	TotalBytes      int64           `json:"totalBytes"`
-	ExcludedSecrets bool            `json:"excludedSecrets"`
+	WorldName        string            `json:"worldName,omitempty"`
+	Edition          string            `json:"edition,omitempty"` // "java" or "bedrock"
+	HasWorldlines    bool              `json:"hasWorldlines,omitempty"`
+	WorldlineFolders map[string]string `json:"worldlineFolders,omitempty"` // nodeID -> top-level folder name inside .slwp
+	FileCount        int               `json:"fileCount"`
+	TotalBytes       int64             `json:"totalBytes"`
+	ExcludedSecrets  bool              `json:"excludedSecrets"`
 }
 
 // JobStatus tracks asynchronous streaming compression or extraction progress.

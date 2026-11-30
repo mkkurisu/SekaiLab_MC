@@ -18,6 +18,7 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
   const [busy, setBusy] = useState(false);
   const [pkgJob, setPkgJob] = useState<PackageJobStatus | null>(null);
   const [pkgBusy, setPkgBusy] = useState(false);
+  const [worldlineRefreshKey, setWorldlineRefreshKey] = useState(0);
   const [status, setStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -102,6 +103,7 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
       await apiFetch(`/api/servers/${server.id}/backups/${encodeURIComponent(filename)}/restore`, { method: 'POST' });
       setStatus({ type: 'success', text: `${t.restoredMsg} ${filename}` });
       await loadAll();
+      setWorldlineRefreshKey((k) => k + 1);
     } catch (e: unknown) {
       setStatus({ type: 'error', text: e instanceof Error ? e.message : t.restoreErr });
     } finally {
@@ -182,6 +184,7 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
       setStatus({ type: 'success', text: `${t.importedMsg} ${done.serverName || file.name}` });
       await loadAll();
       onRefresh();
+      setWorldlineRefreshKey((k) => k + 1);
     } catch (e: unknown) {
       setStatus({ type: 'error', text: e instanceof Error ? e.message : t.importErr });
     } finally {
@@ -300,7 +303,7 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
         </div>
       )}
 
-      <WorldlineGraph server={server} lang={lang} onServerRefresh={onRefresh} />
+      <WorldlineGraph server={server} lang={lang} onServerRefresh={onRefresh} refreshTrigger={worldlineRefreshKey} />
 
       <div className="grid gap-4 md:grid-cols-2">
         <div className="glass-card rounded-2xl p-5">

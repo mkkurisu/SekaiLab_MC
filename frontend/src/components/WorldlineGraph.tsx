@@ -27,6 +27,7 @@ interface Props {
   server: ServerInstance;
   lang: Lang;
   onServerRefresh: () => void;
+  refreshTrigger?: number;
 }
 
 type MeterPhase = 'idle' | 'shifting' | 'locking' | 'locked' | 'error';
@@ -349,7 +350,7 @@ function NixieDivergenceMeter({
   );
 }
 
-export const WorldlineGraph: React.FC<Props> = ({ server, lang, onServerRefresh }) => {
+export const WorldlineGraph: React.FC<Props> = ({ server, lang, onServerRefresh, refreshTrigger }) => {
   const tw = translations[lang].worlds.worldline;
   const [graph, setGraph] = useState<WorldlineGraphModel | null>(null);
   const [loading, setLoading] = useState(true);
@@ -573,6 +574,12 @@ export const WorldlineGraph: React.FC<Props> = ({ server, lang, onServerRefresh 
     awaitingServerReadyRef.current = false;
     void loadGraph();
   }, [loadGraph, clearMeterTimers]);
+
+  useEffect(() => {
+    if (refreshTrigger && refreshTrigger > 0) {
+      void loadGraph();
+    }
+  }, [refreshTrigger, loadGraph]);
 
   const activeNode = useMemo(
     () => graph?.nodes.find((n) => n.id === graph.activeNodeId) || graph?.nodes[0] || null,

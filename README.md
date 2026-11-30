@@ -73,7 +73,8 @@ Sunucu yetkilileri oyun içinden çıkmadan sunucuyu yönetebilir; ayrıca **`!r
 - Otomatik CGNAT/IPv6 tanılama, tek tıkla UPnP / NAT-PMP / PCP port açma ve Android **Companion (Uzak Kontrol)** QR eşleştirme.
 
 ### 7. Taşınabilir Paketler (`.slsf` / `.slwp` / `.sltp`), OS Arşivi & Sistem Dili
-- **Taşınabilir Konteynerler:** Akışlı sıkıştırma ve canlı ilerleme çubuğu ile tam sunucu (`.slsf` — gizli anahtar ve `playit.toml` hariç, dünya/worldline/mod/skin dahil), dünya + boyut paketi (`.slwp`) ve mod/eklenti/skin şablonu (`.sltp`) dışa/içe aktarımı. Windows/Linux'tan Android'e alınan BDS `.slsf` paketleri otomatik olarak PowerNukkitX'e uyarlanır.
+- **Taşınabilir Konteynerler:** Akışlı sıkıştırma ve canlı ilerleme çubuğu ile tam sunucu (`.slsf` — gizli anahtar ve `playit.toml` hariç, dünya/worldline Line-Graph/mod/skin dahil), **Worldline Line-Graph dünya paketi (`.slwp`)** ve mod/eklenti/skin şablonu (`.sltp`) dışa/içe aktarımı. Windows/Linux'tan Android'e alınan BDS `.slsf` paketleri otomatik olarak PowerNukkitX'e uyarlanır.
+  - **`.slwp` Aternos & Line-Graph Uyumlu Yapı:** Her Worldline dalı kök dizinde kendi okunabilir klasörü (`Alpha-Prime/`, `Ejderha-Oncesi/` vb., içinde `DIM-1/` & `DIM1/` boyutlarıyla) olarak paketlenir; SekaiLab MC içine aktarıldığında tüm dallar, konumlar ve kapak görselleriyle **Line-Graph'a otomatik yüklenir**, paketi dışarıda açanlar ise istediği dal klasörünü doğrudan Aternos, Vanilla/Fabric veya Bedrock sunucusuna yükleyebilir.
 - **İşletim Sistemi Arşiv Klasörü:** Windows'ta `Belgeler/SekaiLab_MC`, Linux'ta `~/SekaiLab_MC`, Android'de `Android/obb/.../SekaiLab MC` altında kalıcı klasörler.
 - **Sabit Sistem Dili:** İlk açılışta işletim sistemi dili otomatik algılanır; uygulama içi arayüz dili değişse bile arşiv klasör ve paket dosya isimlendirmeleri işletim sisteminin sabit dilini korur.
 
