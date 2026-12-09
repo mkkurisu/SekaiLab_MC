@@ -9,6 +9,7 @@ import {
   saveImageSafe,
   shareImageSafe,
 } from '../lib/api';
+import { registerBackHandler } from '../lib/backNav';
 import { Lang, translations } from '../lib/i18n';
 import { ServerInstance, WorldlineGraph, WorldlineNode } from '../types';
 
@@ -80,6 +81,14 @@ export const InviteCardModal: React.FC<Props> = ({
   const [copiedPng, setCopiedPng] = useState(false);
   const [copiedDiscord, setCopiedDiscord] = useState(false);
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    return registerBackHandler(() => {
+      onClose();
+      return true;
+    });
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || !server) return;

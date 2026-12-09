@@ -456,8 +456,17 @@ export interface IrohState {
   mode: '' | 'host' | 'join' | string;
   ticket?: string;
   roomCode?: string;
+  wantJava?: boolean;
+  wantBedrock?: boolean;
   localPort?: number;
   localAddr?: string;
+  localBedrockPort?: number;
+  localBedrockAddr?: string;
+  connectionMode?: 'idle' | 'direct' | 'relay' | 'mixed' | 'connecting' | string;
+  peers?: number;
+  rttMs?: number | null;
+  reconnecting?: boolean;
+  reconnectReason?: string;
   binaryPath?: string;
   logs?: string[];
   lastError?: string;

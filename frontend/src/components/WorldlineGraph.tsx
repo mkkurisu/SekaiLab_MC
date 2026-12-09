@@ -20,6 +20,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { apiFetch, buildWsUrl, formatBytes, resolveApiMediaUrl } from '../lib/api';
+import { registerBackHandler } from '../lib/backNav';
 import { Lang, translations } from '../lib/i18n';
 import { ServerInstance, WorldlineAccent, WorldlineGraph as WorldlineGraphModel, WorldlineNode } from '../types';
 
@@ -376,6 +377,16 @@ export const WorldlineGraph: React.FC<Props> = ({ server, lang, onServerRefresh,
 
   // Create branch modal state
   const [createModalOpen, setCreateModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!createModalOpen) return;
+    return registerBackHandler(() => {
+      if (!busyAction) {
+        setCreateModalOpen(false);
+      }
+      return true;
+    });
+  }, [createModalOpen, busyAction]);
   const [branchParentId, setBranchParentId] = useState('');
   const [branchName, setBranchName] = useState('');
   const [branchNote, setBranchNote] = useState('');

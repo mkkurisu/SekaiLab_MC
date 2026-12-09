@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Check, Cpu, Gamepad2, Globe2, Loader2, Layers, MapPin, PackageOpen, Sparkles, Sprout, Upload, X } from 'lucide-react';
 import { apiFetch, formatBytes, getRemoteConnection, pollPackageJob, uploadFormDataWithProgress } from '../lib/api';
+import { registerBackHandler } from '../lib/backNav';
 import { Lang, translations } from '../lib/i18n';
 import { SEED_PRESETS } from '../lib/seeds';
 import { EngineDescriptor, EngineType, JVMPreset, PackageJobStatus, ServerInstance } from '../types';
@@ -50,6 +51,14 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const versionsCacheRef = useRef<Record<string, string[]>>({});
+
+  useEffect(() => {
+    if (!open) return;
+    return registerBackHandler(() => {
+      onClose();
+      return true;
+    });
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) return;

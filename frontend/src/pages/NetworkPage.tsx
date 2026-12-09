@@ -370,7 +370,11 @@ export const NetworkPage: React.FC<Props> = ({
         method: 'POST',
         body: JSON.stringify({
           serverId: server?.id || '',
-          localPort: localJavaPort,
+          localPort: wantJavaForServer ? localJavaPort : 0,
+          localJavaPort: wantJavaForServer ? localJavaPort : 0,
+          localBedrockPort: wantBedrockForServer ? localBedrockPort : 0,
+          wantJava: wantJavaForServer,
+          wantBedrock: wantBedrockForServer,
           serverName: server?.name || 'SekaiLab MC',
         }),
       });
@@ -393,6 +397,8 @@ export const NetworkPage: React.FC<Props> = ({
         body: JSON.stringify({
           ticketOrCode: irohInput.trim(),
           preferredPort: 25565,
+          preferredJavaPort: 25565,
+          preferredBedrockPort: 19132,
         }),
       });
       setMsg(t.irohJoinedMsg);
@@ -993,6 +999,49 @@ export const NetworkPage: React.FC<Props> = ({
     </div>
   );
 
+  const renderIrohTelemetry = () => {
+    if (!iroh?.running) return null;
+    const mode = (iroh.connectionMode || 'idle').toLowerCase();
+    const modeLabel =
+      mode === 'direct'
+        ? t.irohModeDirect
+        : mode === 'relay'
+          ? t.irohModeRelay
+          : mode === 'mixed'
+            ? t.irohModeMixed
+            : mode === 'connecting'
+              ? t.irohModeConnecting
+              : t.irohModeIdle;
+    const modeCls =
+      mode === 'direct'
+        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+        : mode === 'relay'
+          ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+          : mode === 'mixed'
+            ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
+            : 'border-amber-500/40 bg-amber-500/15 text-amber-200';
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+        <span className={`rounded-full border px-2.5 py-0.5 font-semibold ${modeCls}`}>
+          {modeLabel}
+        </span>
+        <span className="rounded-full border border-white/15 bg-slate-950/70 px-2.5 py-0.5 font-mono text-slate-200">
+          {t.irohPeersLabel}: {iroh.peers ?? 0}
+        </span>
+        {typeof iroh.rttMs === 'number' && (
+          <PingPill label="RTT" ms={iroh.rttMs} />
+        )}
+        {iroh.reconnecting && (
+          <span className="flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-200">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            {t.irohReconnecting}
+            {iroh.reconnectReason ? `: ${iroh.reconnectReason}` : ''}
+          </span>
+        )}
+      </div>
+    );
+  };
+
   const renderIrohCard = () => (
     <div className="glass-panel rounded-3xl border border-cyan-500/30 p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1057,7 +1106,18 @@ export const NetworkPage: React.FC<Props> = ({
         <div className="mt-4">
           {!iroh?.running || iroh.mode !== 'host' ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-950/50 p-4">
-              <div className="font-mono text-xs text-cyan-300">Java TCP :{localJavaPort}</div>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                {wantJavaForServer && (
+                  <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-cyan-300">
+                    Java TCP :{localJavaPort}
+                  </span>
+                )}
+                {wantBedrockForServer && (
+                  <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300">
+                    Bedrock UDP :{localBedrockPort}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={busyIroh}
@@ -1111,6 +1171,21 @@ export const NetworkPage: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  {iroh.wantJava && iroh.localAddr && (
+                    <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-cyan-300">
+                      Java TCP: {iroh.localAddr}
+                    </span>
+                  )}
+                  {iroh.wantBedrock && iroh.localBedrockAddr && (
+                    <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300">
+                      Bedrock UDP: {iroh.localBedrockAddr}
+                    </span>
+                  )}
+                </div>
+                {renderIrohTelemetry()}
+              </div>
               {iroh.ticket && (
                 <div className="rounded-xl border border-white/10 bg-slate-950/70 px-3.5 py-2 font-mono text-[11px] text-slate-400">
                   <span className="mr-2 font-sans text-[10px] uppercase tracking-wider text-slate-500">{t.irohTicketLabel}:</span>
@@ -1156,9 +1231,12 @@ export const NetworkPage: React.FC<Props> = ({
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3">
-                <span className="text-xs font-bold text-emerald-200">
-                  ● Iroh {iroh.roomCode ? `(${iroh.roomCode})` : ''}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-emerald-200">
+                    ● D-Pipe {iroh.roomCode ? `(${iroh.roomCode})` : ''}
+                  </span>
+                  {renderIrohTelemetry()}
+                </div>
                 <button
                   type="button"
                   disabled={busyIroh}
@@ -1169,17 +1247,33 @@ export const NetworkPage: React.FC<Props> = ({
                   {t.irohStopBtn}
                 </button>
               </div>
-              {iroh.localAddr && (
-                <CopyBox
-                  label={t.p2pLocalJavaLabel}
-                  value={iroh.localAddr}
-                  copied={copiedKey === 'iroh-local'}
-                  copyLabel={t.copy}
-                  copiedLabel={t.copied}
-                  qrTitle={t.qrCodeTitle}
-                  onCopy={() => copyText('iroh-local', iroh.localAddr!)}
-                  onQr={() => setQrModal({ title: t.p2pLocalJavaLabel, subtitle: t.irohJoinHowTo, value: iroh.localAddr! })}
-                />
+              {(iroh.localAddr || iroh.localBedrockAddr) && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {iroh.localAddr && (
+                    <CopyBox
+                      label={t.p2pLocalJavaLabel}
+                      value={iroh.localAddr}
+                      copied={copiedKey === 'iroh-local'}
+                      copyLabel={t.copy}
+                      copiedLabel={t.copied}
+                      qrTitle={t.qrCodeTitle}
+                      onCopy={() => copyText('iroh-local', iroh.localAddr!)}
+                      onQr={() => setQrModal({ title: t.p2pLocalJavaLabel, subtitle: t.irohJoinHowTo, value: iroh.localAddr! })}
+                    />
+                  )}
+                  {iroh.localBedrockAddr && (
+                    <CopyBox
+                      label={t.p2pLocalBedrockLabel}
+                      value={iroh.localBedrockAddr}
+                      copied={copiedKey === 'iroh-local-bedrock'}
+                      copyLabel={t.copy}
+                      copiedLabel={t.copied}
+                      qrTitle={t.qrCodeTitle}
+                      onCopy={() => copyText('iroh-local-bedrock', iroh.localBedrockAddr!)}
+                      onQr={() => setQrModal({ title: t.p2pLocalBedrockLabel, subtitle: t.irohJoinHowTo, value: iroh.localBedrockAddr! })}
+                    />
+                  )}
+                </div>
               )}
               <p className="text-xs text-slate-300">{t.irohJoinHowTo}</p>
             </div>
@@ -2130,8 +2224,8 @@ export const NetworkPage: React.FC<Props> = ({
       {/* Primary Direct P2P (Host Room / Join Friend) */}
       {renderP2PCard()}
 
-      {/* Relay-First Iroh / dumbpipe & Bring Your Own VPS Bridges */}
-      {!isPureBedrock && renderIrohCard()}
+      {/* Relay-First Iroh / D-Pipe & Bring Your Own VPS Bridges */}
+      {renderIrohCard()}
       {renderBYOVPSCard()}
 
       {/* Client-Free Tunnels (friends do NOT need SekaiLab MC installed) */}

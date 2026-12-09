@@ -483,16 +483,25 @@ type P2PState struct {
 }
 
 type IrohState struct {
-	Installed  bool     `json:"installed"`
-	Running    bool     `json:"running"`
-	Mode       string   `json:"mode"` // "", "host", "join"
-	Ticket     string   `json:"ticket,omitempty"`
-	RoomCode   string   `json:"roomCode,omitempty"`
-	LocalPort  int      `json:"localPort,omitempty"`
-	LocalAddr  string   `json:"localAddr,omitempty"`
-	BinaryPath string   `json:"binaryPath,omitempty"`
-	Logs       []string `json:"logs,omitempty"`
-	LastError  string   `json:"lastError,omitempty"`
+	Installed        bool     `json:"installed"`
+	Running          bool     `json:"running"`
+	Mode             string   `json:"mode"` // "", "host", "join"
+	Ticket           string   `json:"ticket,omitempty"`
+	RoomCode         string   `json:"roomCode,omitempty"`
+	WantJava         bool     `json:"wantJava,omitempty"`
+	WantBedrock      bool     `json:"wantBedrock,omitempty"`
+	LocalPort        int      `json:"localPort,omitempty"`
+	LocalAddr        string   `json:"localAddr,omitempty"`
+	LocalBedrockPort int      `json:"localBedrockPort,omitempty"`
+	LocalBedrockAddr string   `json:"localBedrockAddr,omitempty"`
+	ConnectionMode   string   `json:"connectionMode,omitempty"` // "idle", "direct", "relay", "mixed", "connecting"
+	Peers            int      `json:"peers,omitempty"`
+	RttMs            *int     `json:"rttMs,omitempty"`
+	Reconnecting     bool     `json:"reconnecting,omitempty"`
+	ReconnectReason  string   `json:"reconnectReason,omitempty"`
+	BinaryPath       string   `json:"binaryPath,omitempty"`
+	Logs             []string `json:"logs,omitempty"`
+	LastError        string   `json:"lastError,omitempty"`
 }
 
 type BYOVPSState struct {

@@ -3254,29 +3254,69 @@ func (s *Server) handleIrohInstall(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleIrohHost(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ServerID   string `json:"serverId"`
-		LocalPort  int    `json:"localPort"`
-		ServerName string `json:"serverName"`
+		ServerID         string `json:"serverId"`
+		LocalPort        int    `json:"localPort"`
+		LocalJavaPort    int    `json:"localJavaPort"`
+		LocalBedrockPort int    `json:"localBedrockPort"`
+		WantJava         *bool  `json:"wantJava"`
+		WantBedrock      *bool  `json:"wantBedrock"`
+		ServerName       string `json:"serverName"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	opts := network.IrohHostOptions{
+		JavaPort:    body.LocalJavaPort,
+		BedrockPort: body.LocalBedrockPort,
+		ServerName:  body.ServerName,
+	}
+	if opts.JavaPort <= 0 && body.LocalPort > 0 {
+		opts.JavaPort = body.LocalPort
+	}
+
 	if body.ServerID != "" {
 		if inst, err := s.store.GetInstance(body.ServerID); err == nil {
-			if inst.Engine == models.EngineBDS || inst.Engine == models.EnginePowerNukkitX {
-				writeError(w, http.StatusBadRequest, "Iroh/dumbpipe yalnizca Java Edition (TCP) sunucularini destekler")
-				return
+			isPureBedrock := inst.Engine == models.EngineBDS || inst.Engine == models.EnginePowerNukkitX
+			isCrossPlay := !isPureBedrock && inst.CrossPlay.Enabled
+			opts.WantJava = !isPureBedrock
+			opts.WantBedrock = isPureBedrock || isCrossPlay
+
+			if opts.JavaPort <= 0 && opts.WantJava {
+				opts.JavaPort = inst.JavaPort
 			}
-			if body.LocalPort <= 0 {
-				body.LocalPort = inst.JavaPort
+			if opts.BedrockPort <= 0 && opts.WantBedrock {
+				if isCrossPlay && inst.CrossPlay.BedrockPort > 0 {
+					opts.BedrockPort = inst.CrossPlay.BedrockPort
+				} else {
+					opts.BedrockPort = inst.BedrockPort
+				}
 			}
-			if strings.TrimSpace(body.ServerName) == "" {
-				body.ServerName = inst.Name
+			if strings.TrimSpace(opts.ServerName) == "" {
+				opts.ServerName = inst.Name
 			}
 		}
 	}
-	if body.LocalPort <= 0 {
-		body.LocalPort = 25565
+
+	if body.WantJava != nil {
+		opts.WantJava = *body.WantJava
 	}
-	st, err := s.iroh.StartHost(body.LocalPort, body.ServerName)
+	if body.WantBedrock != nil {
+		opts.WantBedrock = *body.WantBedrock
+	}
+	if !opts.WantJava && !opts.WantBedrock {
+		if opts.BedrockPort > 0 && opts.JavaPort <= 0 {
+			opts.WantBedrock = true
+		} else {
+			opts.WantJava = true
+		}
+	}
+	if opts.WantJava && opts.JavaPort <= 0 {
+		opts.JavaPort = 25565
+	}
+	if opts.WantBedrock && opts.BedrockPort <= 0 {
+		opts.BedrockPort = 19132
+	}
+
+	st, err := s.iroh.StartHostWithOptions(opts)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -3286,10 +3326,14 @@ func (s *Server) handleIrohHost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleIrohJoin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TicketOrCode  string `json:"ticketOrCode"`
-		RoomCode      string `json:"roomCode"`
-		Ticket        string `json:"ticket"`
-		PreferredPort int    `json:"preferredPort"`
+		TicketOrCode         string `json:"ticketOrCode"`
+		RoomCode             string `json:"roomCode"`
+		Ticket               string `json:"ticket"`
+		PreferredPort        int    `json:"preferredPort"`
+		PreferredJavaPort    int    `json:"preferredJavaPort"`
+		PreferredBedrockPort int    `json:"preferredBedrockPort"`
+		WantJava             *bool  `json:"wantJava"`
+		WantBedrock          *bool  `json:"wantBedrock"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -3302,7 +3346,21 @@ func (s *Server) handleIrohJoin(w http.ResponseWriter, r *http.Request) {
 	if input == "" {
 		input = strings.TrimSpace(body.Ticket)
 	}
-	st, err := s.iroh.StartJoin(input, body.PreferredPort)
+	prefJava := body.PreferredJavaPort
+	if prefJava <= 0 {
+		prefJava = body.PreferredPort
+	}
+	prefBedrock := body.PreferredBedrockPort
+	if prefBedrock <= 0 {
+		prefBedrock = 19132
+	}
+	st, err := s.iroh.StartJoinWithOptions(network.IrohJoinOptions{
+		TicketOrCode:         input,
+		PreferredJavaPort:    prefJava,
+		PreferredBedrockPort: prefBedrock,
+		WantJava:             body.WantJava,
+		WantBedrock:          body.WantBedrock,
+	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Check, Copy, QrCode, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { copyTextSafe } from '../lib/api';
+import { registerBackHandler } from '../lib/backNav';
 import { Lang, translations } from '../lib/i18n';
 
 interface Props {
@@ -17,6 +18,14 @@ interface Props {
 export const QrShareModal: React.FC<Props> = ({ open, onClose, title, subtitle, value, lang = 'tr' }) => {
   const [copied, setCopied] = useState(false);
   const t = translations[lang].qrModal;
+
+  useEffect(() => {
+    if (!open) return;
+    return registerBackHandler(() => {
+      onClose();
+      return true;
+    });
+  }, [open, onClose]);
 
   const handleCopy = async () => {
     await copyTextSafe(value);

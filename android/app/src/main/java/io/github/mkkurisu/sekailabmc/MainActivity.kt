@@ -21,6 +21,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
@@ -37,6 +38,9 @@ class MainActivity : AppCompatActivity() {
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var pendingSaveContent: String? = null
     @Volatile private var pendingSaveImageBytes: ByteArray? = null
+    private var clearedInitialHistory = false
+    private var exitDialogShowing = false
+    private var isShuttingDown = false
 
     private val createPngLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("image/png")
@@ -131,6 +135,14 @@ class MainActivity : AppCompatActivity() {
                     openInAppBrowser(uri)
                     return true
                 }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (!clearedInitialHistory && url != null && (url.startsWith("http://127.0.0.1:25580") || url.startsWith("http://localhost:25580"))) {
+                        clearedInitialHistory = true
+                        view?.clearHistory()
+                    }
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
@@ -158,11 +170,7 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    finish()
-                }
+                handleBackPress()
             }
         })
 
@@ -172,6 +180,155 @@ class MainActivity : AppCompatActivity() {
             startLocalCoreService()
         }
         waitForCoreAndLoad()
+    }
+
+    private fun handleBackPress() {
+        if (isShuttingDown || exitDialogShowing) {
+            return
+        }
+        webView.evaluateJavascript(
+            "(function(){ try { return window.__sekaiHandleBack ? window.__sekaiHandleBack() : 'exit_idle'; } catch(e) { return 'exit_idle'; } })()"
+        ) { raw ->
+            val action = raw?.trim()?.trim('"') ?: "exit_idle"
+            runOnUiThread {
+                when (action) {
+                    "handled" -> Unit
+                    "exit_running" -> showRunningServerExitDialog()
+                    else -> showIdleExitDialog()
+                }
+            }
+        }
+    }
+
+    private fun showIdleExitDialog() {
+        if (exitDialogShowing || isShuttingDown || isFinishing || isDestroyed) {
+            return
+        }
+        exitDialogShowing = true
+        val en = JreManager.isEnglish()
+        AlertDialog.Builder(this)
+            .setTitle(if (en) "Exit SekaiLab MC" else "SekaiLab MC'den Çık")
+            .setMessage(if (en) "Are you sure you want to exit?" else "Uygulamadan çıkmak istediğinize emin misiniz?")
+            .setNegativeButton(if (en) "Cancel" else "İptal", null)
+            .setPositiveButton(if (en) "Exit" else "Çık") { _, _ ->
+                performExit(stopRunningServers = false)
+            }
+            .setOnDismissListener { exitDialogShowing = false }
+            .show()
+    }
+
+    private fun showRunningServerExitDialog() {
+        if (exitDialogShowing || isShuttingDown || isFinishing || isDestroyed) {
+            return
+        }
+        exitDialogShowing = true
+        val en = JreManager.isEnglish()
+        AlertDialog.Builder(this)
+            .setTitle(if (en) "Minecraft Server Running" else "Minecraft Sunucusu Çalışıyor")
+            .setMessage(
+                if (en) {
+                    "A local Minecraft server is currently active. Closing the app will also stop the running server and save worlds. What would you like to do?"
+                } else {
+                    "Yerel bir Minecraft sunucusu şu anda aktif. Uygulamayı tamamen kapatmak çalışan sunucuyu da durduracaktır. Ne yapmak istersiniz?"
+                }
+            )
+            .setNegativeButton(if (en) "Cancel" else "İptal", null)
+            .setNeutralButton(if (en) "Keep in Background" else "Arka Plana Al") { _, _ ->
+                moveTaskToBack(true)
+            }
+            .setPositiveButton(if (en) "Stop Server & Exit" else "Sunucuyu Kapat ve Çık") { _, _ ->
+                performExit(stopRunningServers = true)
+            }
+            .setOnDismissListener { exitDialogShowing = false }
+            .show()
+    }
+
+    private fun performExit(stopRunningServers: Boolean) {
+        if (isShuttingDown) {
+            return
+        }
+        isShuttingDown = true
+
+        val stopServiceAndFinish = {
+            val stopIntent = Intent(this@MainActivity, ServerForegroundService::class.java).apply {
+                action = ServerForegroundService.ACTION_STOP
+            }
+            try {
+                startService(stopIntent)
+            } catch (_: Exception) {
+            }
+            finish()
+        }
+
+        if (!stopRunningServers) {
+            stopServiceAndFinish()
+            return
+        }
+
+        val en = JreManager.isEnglish()
+        val progressDialog = AlertDialog.Builder(this)
+            .setTitle(if (en) "Stopping Server" else "Sunucu Kapatılıyor")
+            .setMessage(
+                if (en) {
+                    "Saving worlds and stopping the Minecraft server cleanly..."
+                } else {
+                    "Dünyalar kaydediliyor ve Minecraft sunucusu güvenli şekilde kapatılıyor..."
+                }
+            )
+            .setCancelable(false)
+            .create()
+        progressDialog.show()
+
+        Thread({
+            stopAllLocalServersGracefully()
+            runOnUiThread {
+                try {
+                    if (progressDialog.isShowing) {
+                        progressDialog.dismiss()
+                    }
+                } catch (_: Exception) {
+                }
+                stopServiceAndFinish()
+            }
+        }, "SekaiGracefulExit").start()
+    }
+
+    private fun stopAllLocalServersGracefully() {
+        val overviewRaw = localApiRequest("GET", "/api/overview/live", readTimeoutMs = 3000) ?: return
+        try {
+            val servers = JSONObject(overviewRaw).optJSONArray("servers") ?: return
+            for (i in 0 until servers.length()) {
+                val obj = servers.optJSONObject(i) ?: continue
+                val st = obj.optString("status")
+                if (st == "online" || st == "starting" || st == "sleeping" || st == "stopping") {
+                    val id = obj.optString("id").trim()
+                    if (id.isNotEmpty()) {
+                        localApiRequest("POST", "/api/servers/$id/stop", readTimeoutMs = 22000)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun localApiRequest(method: String, path: String, readTimeoutMs: Int): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://127.0.0.1:25580$path").openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 2500
+                readTimeout = readTimeoutMs
+            }
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun notifyJreStatus(msg: String, done: Boolean, installed: Boolean, percent: Int = -1, silent: Boolean = false) {

@@ -25,6 +25,7 @@ import java.net.URL
 import java.security.KeyStore
 import java.security.cert.X509Certificate
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -56,6 +57,7 @@ class ServerForegroundService : Service() {
     @Volatile private var liveTitle: String = ""
     @Volatile private var liveSummary: String = ""
     private val pollerRunning = AtomicBoolean(false)
+    private val shuttingDown = AtomicBoolean(false)
     private var pollerThread: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -67,12 +69,19 @@ class ServerForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopLiveMonitor()
-            stopDaemon()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (shuttingDown.compareAndSet(false, true)) {
+                stopLiveMonitor()
+                Thread({
+                    stopLocalServersGracefully()
+                    stopDaemon(waitForExit = true)
+                    releaseWakeLock()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }, "SekaiServiceShutdown").start()
+            }
             return START_NOT_STICKY
         }
+        shuttingDown.set(false)
 
         ServiceCompat.startForeground(
             this,
@@ -113,7 +122,7 @@ class ServerForegroundService : Service() {
 
     override fun onDestroy() {
         stopLiveMonitor()
-        stopDaemon()
+        stopDaemon(waitForExit = false)
         releaseWakeLock()
         super.onDestroy()
     }
@@ -173,12 +182,63 @@ class ServerForegroundService : Service() {
         }
     }
 
-    private fun stopDaemon() {
+    private fun stopDaemon(waitForExit: Boolean = false) {
         val p = daemonProcess ?: return
         daemonProcess = null
         try {
             p.destroy()
         } catch (_: Exception) {
+        }
+        if (waitForExit) {
+            try {
+                val exited = p.waitFor(10, TimeUnit.SECONDS)
+                if (!exited) {
+                    p.destroyForcibly()
+                }
+            } catch (_: Exception) {
+                try {
+                    p.destroyForcibly()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun stopLocalServersGracefully() {
+        val overviewRaw = httpLocalRequest("GET", "/api/overview/live", readTimeoutMs = 3000) ?: return
+        try {
+            val servers = JSONObject(overviewRaw).optJSONArray("servers") ?: return
+            for (i in 0 until servers.length()) {
+                val obj = servers.optJSONObject(i) ?: continue
+                val st = obj.optString("status")
+                if (st == "online" || st == "starting" || st == "sleeping" || st == "stopping") {
+                    val id = obj.optString("id").trim()
+                    if (id.isNotEmpty()) {
+                        httpLocalRequest("POST", "/api/servers/$id/stop", readTimeoutMs = 22000)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun httpLocalRequest(method: String, path: String, readTimeoutMs: Int): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("$DEFAULT_BASE_URL$path").openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 2500
+                readTimeout = readTimeoutMs
+            }
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
         }
     }
 

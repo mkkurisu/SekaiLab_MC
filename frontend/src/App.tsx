@@ -15,10 +15,17 @@ import {
   Terminal,
 } from 'lucide-react';
 import { apiFetch, getAndroidBridge, getRemoteConnection } from './lib/api';
+import { runRegisteredBackHandlers } from './lib/backNav';
 import { Lang, translations } from './lib/i18n';
 import { AppConfig, BoreState, BYOVPSState, DepsEnsureStatus, E4mcState, IrohState, LiveOverview, P2PState, PinggyState, PortwarpState, ServerInstance, SystemOverview, TunnelState } from './types';
 import { DashboardPage } from './pages/DashboardPage';
 import { DependencySetupOverlay } from './components/DependencySetupOverlay';
+
+declare global {
+  interface Window {
+    __sekaiHandleBack?: () => 'handled' | 'exit_running' | 'exit_idle';
+  }
+}
 
 const CreateServerModal = lazy(() => import('./components/CreateServerModal').then((m) => ({ default: m.CreateServerModal })));
 const ConsolePage = lazy(() => import('./pages/ConsolePage').then((m) => ({ default: m.ConsolePage })));
@@ -59,14 +66,22 @@ export function App() {
   const [depsMessage, setDepsMessage] = useState('');
   const [depsError, setDepsError] = useState('');
   const pollingRef = useRef(false);
+  const serversRef = useRef<ServerInstance[]>([]);
   const depsOpenRef = useRef(false);
+  const depsInProgressRef = useRef(false);
+  const langMenuOpenRef = useRef(false);
+  const createOpenRef = useRef(false);
   const depsLastForceRef = useRef(false);
   const depsPendingCbRef = useRef<(() => void) | null>(null);
   const depsPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const bootDepsCheckedRef = useRef(false);
   const langRef = useRef<Lang>(lang);
   langRef.current = lang;
+  serversRef.current = servers;
   depsOpenRef.current = depsOpen;
+  depsInProgressRef.current = depsInProgress;
+  langMenuOpenRef.current = langMenuOpen;
+  createOpenRef.current = createOpen;
 
   const applyLiveSnapshot = (live: LiveOverview) => {
     if (live.servers) {
@@ -252,6 +267,41 @@ export function App() {
   useEffect(() => {
     const rc = getRemoteConnection();
     getAndroidBridge()?.setMonitorTarget?.(rc.enabled ? rc.baseUrl : 'http://127.0.0.1:25580', rc.enabled ? rc.token : '');
+  }, []);
+
+  useEffect(() => {
+    window.__sekaiHandleBack = () => {
+      if (depsOpenRef.current) {
+        if (depsInProgressRef.current) {
+          setDepsOpen(false);
+        } else {
+          stopDepsPolling();
+          setDepsInProgress(false);
+          setDepsOpen(false);
+        }
+        return 'handled';
+      }
+      if (langMenuOpenRef.current) {
+        setLangMenuOpen(false);
+        return 'handled';
+      }
+      if (createOpenRef.current) {
+        setCreateOpen(false);
+        return 'handled';
+      }
+      if (runRegisteredBackHandlers()) {
+        return 'handled';
+      }
+      const hasActiveLocal =
+        !getRemoteConnection().enabled &&
+        serversRef.current.some(
+          (s) => s.status === 'online' || s.status === 'starting' || s.status === 'stopping' || s.status === 'sleeping',
+        );
+      return hasActiveLocal ? 'exit_running' : 'exit_idle';
+    };
+    return () => {
+      delete window.__sekaiHandleBack;
+    };
   }, []);
 
   useEffect(() => {
