@@ -22,21 +22,24 @@ import {
   Zap,
 } from 'lucide-react';
 import { Area, AreaChart, ResponsiveContainer, Tooltip } from 'recharts';
-import { apiFetch, copyTextSafe, formatUptime, getRemoteConnection, pasteTextSafe } from '../lib/api';
+import { apiFetch, copyTextSafe, formatRoomCodeInput, formatUptime, getRemoteConnection, pasteTextSafe } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
-import { AutoTunnelResult, BoreState, E4mcState, P2PState, PinggyState, PortwarpState, ServerInstance, ServerMetrics, SystemOverview, TunnelState } from '../types';
+import { AppConfig, AutoTunnelResult, BoreState, BYOVPSState, E4mcState, IrohState, P2PState, PinggyState, PortwarpState, ServerInstance, ServerMetrics, SystemOverview, TunnelState } from '../types';
 import { InviteCardModal } from '../components/InviteCardModal';
 import { QrShareModal } from '../components/QrShareModal';
 
 interface Props {
   server: ServerInstance | null;
   system: SystemOverview | null;
+  config?: AppConfig | null;
   tunnel: TunnelState | null;
   portwarp: PortwarpState | null;
   bore: BoreState | null;
   e4mc: E4mcState | null;
   pinggy: PinggyState | null;
   p2p: P2PState | null;
+  iroh?: IrohState | null;
+  byovps?: BYOVPSState | null;
   lang: Lang;
   onRefresh: () => void;
   onRefreshTunnel: () => void;
@@ -51,15 +54,26 @@ interface MetricPoint {
   ram: number;
 }
 
+interface TunnelRowItem {
+  key: string;
+  label: string;
+  value: string;
+  badge?: string;
+  qrTitle?: string;
+}
+
 export const DashboardPage: React.FC<Props> = ({
   server,
   system,
+  config,
   tunnel,
   portwarp,
   bore,
   e4mc,
   pinggy,
   p2p,
+  iroh,
+  byovps,
   lang,
   onRefresh,
   onRefreshTunnel,
@@ -289,7 +303,8 @@ export const DashboardPage: React.FC<Props> = ({
               <div className="flex gap-2">
                 <input
                   value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  onChange={(e) => setJoinCode(formatRoomCodeInput(e.target.value))}
+                  maxLength={9}
                   placeholder={tn.p2pJoinPlaceholder}
                   className="flex-1 rounded-2xl border border-white/15 bg-slate-950/90 px-4 py-3 text-center font-mono text-base font-bold tracking-widest text-white outline-none focus:border-violet-400"
                 />
@@ -297,7 +312,7 @@ export const DashboardPage: React.FC<Props> = ({
                   type="button"
                   onClick={async () => {
                     const clip = await pasteTextSafe();
-                    if (clip) setJoinCode(clip.trim().toUpperCase());
+                    if (clip) setJoinCode(formatRoomCodeInput(clip));
                   }}
                   className="flex items-center gap-1.5 rounded-2xl border border-white/15 bg-white/5 px-3.5 py-3 text-xs font-semibold text-slate-200 hover:bg-white/10"
                 >
@@ -345,12 +360,127 @@ export const DashboardPage: React.FC<Props> = ({
   const showBedrock = server.crossPlay?.enabled || server.engine === 'bds' || server.engine === 'powernukkitx';
 
   const e4mcActive = Boolean(e4mc?.running && e4mc.domain);
-  const pinggyActive = Boolean(pinggy?.running && pinggy.address);
+  const pinggyActive = Boolean(pinggy?.running && (pinggy.directIp || pinggy.address));
   const playitJavaActive = Boolean(tunnel?.running && tunnel.javaAddress);
   const portwarpJavaActive = Boolean(portwarp?.running && portwarp.javaAddress);
   const boreActive = Boolean(bore?.running && bore.address);
+  const byovpsJavaActive = Boolean(byovps?.running && byovps.javaAddress);
+  const irohHostJavaActive = Boolean(iroh?.running && iroh.mode === 'host' && iroh.roomCode && iroh.wantJava !== false);
+  const p2pHostJavaActive = Boolean(p2p?.running && p2p.mode === 'host' && p2p.roomCode && p2p.wantJava !== false);
+
+  const javaTunnels: TunnelRowItem[] = [];
+  if (irohHostJavaActive) {
+    javaTunnels.push({
+      key: 'j-iroh',
+      label: `${td.friendsLabelPrefix} (D-Pipe)`,
+      value: iroh!.roomCode!,
+      badge: iroh!.wantJava !== false && iroh!.wantBedrock ? 'Dual' : 'Java',
+    });
+  }
+  if (p2pHostJavaActive) {
+    javaTunnels.push({
+      key: 'j-p2p',
+      label: `${td.friendsLabelPrefix} (Direct P2P)`,
+      value: p2p!.roomCode!,
+      badge: p2p!.wantJava !== false && p2p!.wantBedrock ? 'Dual' : 'Java',
+    });
+  }
+  if (byovpsJavaActive) {
+    javaTunnels.push({
+      key: 'j-byovps',
+      label: `${td.friendsLabelPrefix} (BYO VPS)`,
+      value: byovps!.javaAddress!,
+      qrTitle: td.qrTitleJavaPub,
+    });
+  }
+  if (e4mcActive) {
+    const pingText = e4mc!.latencyMs > 0 ? ` • ${e4mc!.latencyMs} ms` : '';
+    javaTunnels.push({
+      key: 'j-e4mc',
+      label: `${td.friendsLabelPrefix} (e4mc • ${e4mc!.region || 'EU'}${pingText})`,
+      value: e4mc!.domain,
+      qrTitle: td.qrTitleJavaPub,
+    });
+  }
+  if (pinggyActive) {
+    const pingText = pinggy!.latencyMs ? ` • ${pinggy!.latencyMs} ms` : '';
+    javaTunnels.push({
+      key: 'j-pinggy',
+      label: `${td.friendsLabelPrefix} (pinggy.io • ${pinggy!.region || 'EU'}${pingText})`,
+      value: pinggy!.directIp || pinggy!.address,
+      qrTitle: td.qrTitleJavaPub,
+    });
+  }
+  if (playitJavaActive) {
+    javaTunnels.push({
+      key: 'j-playit',
+      label: `${td.friendsLabelPrefix} (playit.gg)`,
+      value: tunnel!.javaAddress,
+      qrTitle: td.qrTitleJavaPub,
+    });
+  }
+  if (portwarpJavaActive) {
+    javaTunnels.push({
+      key: 'j-portwarp',
+      label: `${td.friendsLabelPrefix} (PortWarp)`,
+      value: portwarp!.javaAddress!,
+      qrTitle: td.qrTitleJavaPub,
+    });
+  }
+  if (boreActive) {
+    const pingText = bore!.latencyMs ? ` • ${bore!.latencyMs} ms` : '';
+    javaTunnels.push({
+      key: 'j-bore',
+      label: `${td.friendsLabelPrefix} (bore.pub${pingText})`,
+      value: bore!.address,
+      qrTitle: td.qrTitleJavaPub,
+    });
+  }
+
+  const bedrockTunnels: TunnelRowItem[] = [];
+  if (iroh?.running && iroh.mode === 'host' && iroh.roomCode && iroh.wantBedrock) {
+    bedrockTunnels.push({
+      key: 'b-iroh',
+      label: `${td.friendsLabelPrefix} (D-Pipe)`,
+      value: iroh.roomCode,
+      badge: iroh.wantJava !== false && iroh.wantBedrock ? 'Dual' : 'Bedrock',
+    });
+  }
+  if (p2p?.running && p2p.mode === 'host' && p2p.roomCode && p2p.wantBedrock) {
+    bedrockTunnels.push({
+      key: 'b-p2p',
+      label: `${td.friendsLabelPrefix} (Direct P2P)`,
+      value: p2p.roomCode,
+      badge: p2p.wantJava !== false && p2p.wantBedrock ? 'Dual' : 'Bedrock',
+    });
+  }
+  if (byovps?.running && byovps.bedrockAddress) {
+    bedrockTunnels.push({
+      key: 'b-byovps',
+      label: `${td.friendsLabelPrefix} (BYO VPS)`,
+      value: byovps.bedrockAddress,
+      qrTitle: td.qrTitleBedrockPub,
+    });
+  }
+  if (tunnel?.running && tunnel.bedrockAddress) {
+    bedrockTunnels.push({
+      key: 'b-playit',
+      label: `${td.friendsLabelPrefix} (playit.gg)`,
+      value: tunnel.bedrockAddress,
+      qrTitle: td.qrTitleBedrockPub,
+    });
+  }
+  if (portwarp?.running && portwarp.bedrockAddress) {
+    bedrockTunnels.push({
+      key: 'b-portwarp',
+      label: `${td.friendsLabelPrefix} (PortWarp)`,
+      value: portwarp.bedrockAddress,
+      qrTitle: td.qrTitleBedrockPub,
+    });
+  }
 
   const publicJava =
+    (byovpsJavaActive && byovps!.javaAddress) ||
     (e4mcActive && e4mc!.domain) ||
     (pinggyActive && (pinggy!.directIp || pinggy!.address)) ||
     (playitJavaActive && tunnel!.javaAddress) ||
@@ -358,32 +488,11 @@ export const DashboardPage: React.FC<Props> = ({
     (boreActive && bore!.address) ||
     '';
 
-  let publicJavaLabel: string = td.publicTunnel;
-  if (e4mcActive) {
-    const pingText = e4mc!.latencyMs > 0 ? ` • ${e4mc!.latencyMs} ms` : '';
-    publicJavaLabel = `${td.friendsLabelPrefix} (e4mc • ${e4mc!.region || 'EU'}${pingText})`;
-  } else if (pinggyActive) {
-    const pingText = pinggy!.latencyMs ? ` • ${pinggy!.latencyMs} ms` : '';
-    publicJavaLabel = `${td.friendsLabelPrefix} (pinggy.io • ${pinggy!.region || 'EU'}${pingText})`;
-  } else if (playitJavaActive) {
-    publicJavaLabel = `${td.friendsLabelPrefix} (playit.gg)`;
-  } else if (portwarpJavaActive) {
-    publicJavaLabel = `${td.friendsLabelPrefix} (PortWarp)`;
-  } else if (boreActive) {
-    const pingText = bore!.latencyMs ? ` • ${bore!.latencyMs} ms` : '';
-    publicJavaLabel = `${td.friendsLabelPrefix} (bore.pub${pingText})`;
-  }
-
   const publicBedrock =
+    (byovps?.running && byovps.bedrockAddress) ||
     (tunnel?.running && tunnel.bedrockAddress) ||
     (portwarp?.running && portwarp.bedrockAddress) ||
     '';
-  const publicBedrockLabel: string =
-    tunnel?.running && tunnel.bedrockAddress
-      ? `${td.friendsLabelPrefix} (playit.gg)`
-      : portwarp?.running && portwarp.bedrockAddress
-        ? `${td.friendsLabelPrefix} (PortWarp)`
-        : td.publicTunnel;
 
   const startQuickE4mc = async () => {
     setQuickOpeningTunnel(true);
@@ -636,16 +745,20 @@ export const DashboardPage: React.FC<Props> = ({
                 onCopy={() => copyAddr('jlan', javaLocal)}
                 onQr={() => setQrValue({ title: td.qrTitleJavaLan, value: javaLocal })}
               />
-              {publicJava ? (
+              {javaTunnels.length > 0 ? (
                 <>
-                  <AddressRow
-                    label={publicJavaLabel}
-                    value={publicJava}
-                    highlight
-                    copied={copiedKey === 'jpub'}
-                    onCopy={() => copyAddr('jpub', publicJava)}
-                    onQr={() => setQrValue({ title: td.qrTitleJavaPub, value: publicJava })}
-                  />
+                  {javaTunnels.map((item) => (
+                    <AddressRow
+                      key={item.key}
+                      label={item.label}
+                      value={item.value}
+                      badge={item.badge}
+                      highlight
+                      copied={copiedKey === item.key}
+                      onCopy={() => copyAddr(item.key, item.value)}
+                      onQr={item.qrTitle ? () => setQrValue({ title: item.qrTitle!, value: item.value }) : undefined}
+                    />
+                  ))}
                   <p className="px-1 text-[11px] text-cyan-200/80">
                     {td.hostTip1} <code className="font-mono text-emerald-300">{javaHostLocal}</code> {td.hostTip2}
                   </p>
@@ -683,15 +796,19 @@ export const DashboardPage: React.FC<Props> = ({
                 onCopy={() => copyAddr('blan', bedrockLocal)}
                 onQr={() => setQrValue({ title: td.qrTitleBedrockLan, value: bedrockLocal })}
               />
-              {publicBedrock ? (
-                <AddressRow
-                  label={publicBedrockLabel}
-                  value={publicBedrock}
-                  highlight
-                  copied={copiedKey === 'bpub'}
-                  onCopy={() => copyAddr('bpub', publicBedrock)}
-                  onQr={() => setQrValue({ title: td.qrTitleBedrockPub, value: publicBedrock })}
-                />
+              {bedrockTunnels.length > 0 ? (
+                bedrockTunnels.map((item) => (
+                  <AddressRow
+                    key={item.key}
+                    label={item.label}
+                    value={item.value}
+                    badge={item.badge}
+                    highlight
+                    copied={copiedKey === item.key}
+                    onCopy={() => copyAddr(item.key, item.value)}
+                    onQr={item.qrTitle ? () => setQrValue({ title: item.qrTitle!, value: item.value }) : undefined}
+                  />
+                ))
               ) : (
                 <button
                   onClick={() => onNavigate('network')}
@@ -841,7 +958,12 @@ export const DashboardPage: React.FC<Props> = ({
         server={server}
         javaAddress={showJava ? publicJava || javaLocal : undefined}
         bedrockAddress={showBedrock ? publicBedrock || bedrockLocal : undefined}
-        p2pRoomCode={p2p?.running && p2p.mode === 'host' ? p2p.roomCode : undefined}
+        p2pRoomCode={
+          (p2p?.running && p2p.mode === 'host' && p2p.roomCode) ||
+          (iroh?.running && iroh.mode === 'host' && iroh.roomCode) ||
+          undefined
+        }
+        nickname={config?.nickname}
         playerCount={metrics?.playerCount ?? 0}
         maxPlayers={metrics?.maxPlayers ?? 20}
         lang={lang}
@@ -857,7 +979,7 @@ const AddressRow: React.FC<{
   highlight?: boolean;
   copied: boolean;
   onCopy: () => void;
-  onQr: () => void;
+  onQr?: () => void;
 }> = ({ label, value, badge, highlight, copied, onCopy, onQr }) => (
   <div className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${highlight ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-slate-950/60'}`}>
     <div className="min-w-0">
@@ -870,9 +992,11 @@ const AddressRow: React.FC<{
       <div className="truncate font-mono text-xs text-white">{value}</div>
     </div>
     <div className="flex shrink-0 items-center gap-1">
-      <button onClick={onQr} className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white" title="QR">
-        <QrCode className="h-3.5 w-3.5" />
-      </button>
+      {onQr && (
+        <button onClick={onQr} className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white" title="QR">
+          <QrCode className="h-3.5 w-3.5" />
+        </button>
+      )}
       <button onClick={onCopy} className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/20">
         {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
       </button>

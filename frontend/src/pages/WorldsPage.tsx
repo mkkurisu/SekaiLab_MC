@@ -312,11 +312,18 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
             <p className="py-6 text-center text-xs text-slate-500">{t.noWorlds}</p>
           ) : (
             <div className="space-y-2.5">
-              {worlds.map((w) => (
+              {worlds.map((w) => {
+                const isDefaultWorld = w.active && (w.name === 'world' || w.name === 'Bedrock level');
+                const primaryLabel = w.displayName || (isDefaultWorld ? server.name : w.name);
+                const showFolderBadge = primaryLabel !== w.name;
+                return (
                 <div key={w.name} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/60 p-3.5">
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-white">{w.name}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-white">{primaryLabel}</span>
+                      {showFolderBadge && (
+                        <span className="rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">{w.name}</span>
+                      )}
                       {w.active && (
                         <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">{t.activeBadge}</span>
                       )}
@@ -349,7 +356,8 @@ export const WorldsPage: React.FC<Props> = ({ server, lang, onRefresh }) => {
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

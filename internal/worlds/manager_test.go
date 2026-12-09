@@ -107,6 +107,16 @@ func TestPowerNukkitXWorldsSubdir(t *testing.T) {
 	if len(list) != 1 || list[0].Name != "world" || list[0].Edition != "bedrock" {
 		t.Fatalf("unexpected PNX world list: %+v", list)
 	}
+	// When inst.Name is empty, DisplayName stays empty; when inst.Name is set, DisplayName reflects server name
+	instNamed := inst
+	instNamed.Name = "Kurisu Realm"
+	listNamed, err := ListWorlds(instNamed)
+	if err != nil {
+		t.Fatalf("ListWorlds(named) failed: %v", err)
+	}
+	if len(listNamed) != 1 || listNamed[0].DisplayName != "Kurisu Realm" || listNamed[0].Name != "world" {
+		t.Fatalf("expected DisplayName='Kurisu Realm' and Name='world', got %+v", listNamed)
+	}
 
 	exportZip := filepath.Join(t.TempDir(), "pnx-world.zip")
 	if err := ExportWorldZip(inst, "world", exportZip); err != nil {

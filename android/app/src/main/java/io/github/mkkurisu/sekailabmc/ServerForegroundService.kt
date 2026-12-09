@@ -160,6 +160,7 @@ class ServerForegroundService : Service() {
         env["SEKAILAB_JAVA_HOME"] = jreDir.absolutePath
         env["SEKAILAB_DNS_SERVERS"] = detectDnsServers()
         env["QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING"] = "true"
+        env["RUST_BACKTRACE"] = "1"
         env["HOME"] = filesDir.absolutePath
         env["TMPDIR"] = tmpDir.absolutePath
         val archiveRoot = File(obbDir ?: getExternalFilesDir(null) ?: filesDir, "SekaiLab MC").apply { mkdirs() }

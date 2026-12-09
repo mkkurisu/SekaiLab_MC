@@ -922,6 +922,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		BYOVPSHost             *string `json:"byovpsHost"`
 		BYOVPSPort             *int    `json:"byovpsPort"`
 		BYOVPSSecret           *string `json:"byovpsSecret"`
+		Nickname               *string `json:"nickname"`
+		NicknamePrompted       *bool   `json:"nicknamePrompted"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -975,6 +977,17 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.BYOVPSSecret != nil {
 			cfg.BYOVPSSecret = strings.TrimSpace(*body.BYOVPSSecret)
+		}
+		if body.Nickname != nil {
+			nick := strings.TrimSpace(*body.Nickname)
+			runes := []rune(nick)
+			if len(runes) > 32 {
+				nick = strings.TrimSpace(string(runes[:32]))
+			}
+			cfg.Nickname = nick
+		}
+		if body.NicknamePrompted != nil {
+			cfg.NicknamePrompted = *body.NicknamePrompted
 		}
 	})
 	if err != nil {

@@ -20,6 +20,7 @@ import { Lang, translations } from './lib/i18n';
 import { AppConfig, BoreState, BYOVPSState, DepsEnsureStatus, E4mcState, IrohState, LiveOverview, P2PState, PinggyState, PortwarpState, ServerInstance, SystemOverview, TunnelState } from './types';
 import { DashboardPage } from './pages/DashboardPage';
 import { DependencySetupOverlay } from './components/DependencySetupOverlay';
+import { NicknamePromptModal } from './components/NicknamePromptModal';
 
 declare global {
   interface Window {
@@ -65,6 +66,7 @@ export function App() {
   const [depsPercent, setDepsPercent] = useState(0);
   const [depsMessage, setDepsMessage] = useState('');
   const [depsError, setDepsError] = useState('');
+  const [savingNickname, setSavingNickname] = useState(false);
   const pollingRef = useRef(false);
   const serversRef = useRef<ServerInstance[]>([]);
   const depsOpenRef = useRef(false);
@@ -432,6 +434,28 @@ export function App() {
     }
   };
 
+  const handleNicknameComplete = async (chosenNickname: string) => {
+    setSavingNickname(true);
+    try {
+      const updated = await apiFetch<AppConfig>('/api/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          nickname: chosenNickname,
+          nicknamePrompted: true,
+        }),
+      });
+      if (updated) {
+        setConfig(updated);
+      } else {
+        setConfig((prev) => (prev ? { ...prev, nickname: chosenNickname, nicknamePrompted: true } : prev));
+      }
+    } catch {
+      setConfig((prev) => (prev ? { ...prev, nickname: chosenNickname, nicknamePrompted: true } : prev));
+    } finally {
+      setSavingNickname(false);
+    }
+  };
+
   return (
     <div className="portal-bg-glow flex h-screen w-full overflow-hidden text-slate-100">
       {/* Desktop Sidebar */}
@@ -619,12 +643,15 @@ export function App() {
                   <DashboardPage
                     server={activeServer}
                     system={system}
+                    config={config}
                     tunnel={tunnel}
                     portwarp={portwarp}
                     bore={bore}
                     e4mc={e4mc}
                     pinggy={pinggy}
                     p2p={p2p}
+                    iroh={iroh}
+                    byovps={byovps}
                     lang={lang}
                     onRefresh={() => {
                       void loadAll(true);
@@ -721,6 +748,7 @@ export function App() {
             lang={lang}
             isAndroid={isAndroid}
             javaDetected={Boolean(system?.javaDetected)}
+            existingServers={servers}
             onEnsureJava={(cb) => {
               void startDependencySetup({ force: false, onReady: cb });
             }}
@@ -748,6 +776,15 @@ export function App() {
           stopDepsPolling();
           setDepsInProgress(false);
           setDepsOpen(false);
+        }}
+      />
+
+      <NicknamePromptModal
+        open={Boolean(config && !config.nicknamePrompted && !depsOpen && !createOpen)}
+        saving={savingNickname}
+        lang={lang}
+        onComplete={(nick) => {
+          void handleNicknameComplete(nick);
         }}
       />
     </div>

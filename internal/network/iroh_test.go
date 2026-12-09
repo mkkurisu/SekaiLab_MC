@@ -327,3 +327,48 @@ func TestIrohRoomCodeSignalingExchangeDualAndLegacy(t *testing.T) {
 		t.Fatalf("unexpected legacy offer decode: %+v", legacy)
 	}
 }
+
+func TestBuildDPipeEnvAndSummarizeStderr(t *testing.T) {
+	tmpRoot := t.TempDir()
+	caFile := filepath.Join(tmpRoot, "cacerts.pem")
+	if err := os.WriteFile(caFile, []byte("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"), 0o644); err != nil {
+		t.Fatalf("write cacerts.pem: %v", err)
+	}
+	subTmp := filepath.Join(tmpRoot, "tmp")
+	if err := os.MkdirAll(subTmp, 0o755); err != nil {
+		t.Fatalf("mkdir tmp: %v", err)
+	}
+
+	t.Setenv("RUST_BACKTRACE", "")
+	t.Setenv("TMPDIR", subTmp)
+	t.Setenv("SSL_CERT_FILE", "")
+	if runtime.GOOS == "linux" {
+		t.Setenv("SEKAILAB_PLATFORM", "android")
+	}
+
+	env := buildDPipeEnv()
+	if got := getEnvFromSlice(env, "RUST_BACKTRACE"); got != "1" {
+		t.Fatalf("expected RUST_BACKTRACE=1, got %q", got)
+	}
+	if got := getEnvFromSlice(env, "HOME"); got == "" {
+		t.Fatalf("expected non-empty HOME")
+	}
+	if got := getEnvFromSlice(env, "TMPDIR"); got == "" {
+		t.Fatalf("expected non-empty TMPDIR")
+	}
+	if runtime.GOOS == "linux" {
+		if got := getEnvFromSlice(env, "SSL_CERT_FILE"); got != caFile {
+			t.Fatalf("expected Android SSL_CERT_FILE=%q, got %q", caFile, got)
+		}
+	}
+
+	summary := summarizeDPipeStderr([]string{
+		"starting endpoint...",
+		"thread 'main' panicked at src/main.rs:42:10:",
+		"ndk_context not initialized",
+		"note: run with RUST_BACKTRACE=1",
+	}, nil)
+	if !strings.Contains(summary, "panicked at") {
+		t.Fatalf("expected panic line in summary, got %q", summary)
+	}
+}

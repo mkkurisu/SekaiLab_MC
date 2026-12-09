@@ -67,12 +67,18 @@ func ListWorlds(inst models.ServerInstance) ([]models.WorldInfo, error) {
 			if info != nil {
 				modTime = info.ModTime()
 			}
+			isActive := e.Name() == activeName
+			displayName := ""
+			if isActive && (e.Name() == "world" || e.Name() == "Bedrock level") && strings.TrimSpace(inst.Name) != "" {
+				displayName = strings.TrimSpace(inst.Name)
+			}
 			worlds = append(worlds, models.WorldInfo{
-				Name:      e.Name(),
-				Edition:   edition,
-				Active:    e.Name() == activeName,
-				SizeBytes: dirSize(dir),
-				ModTime:   modTime,
+				Name:        e.Name(),
+				DisplayName: displayName,
+				Edition:     edition,
+				Active:      isActive,
+				SizeBytes:   dirSize(dir),
+				ModTime:     modTime,
 			})
 		}
 		return worlds, nil
@@ -103,14 +109,20 @@ func ListWorlds(inst models.ServerInstance) ([]models.WorldInfo, error) {
 		_, hasEnd := os.Stat(filepath.Join(inst.Path, e.Name()+"_the_end"))
 		_, hasDimEnd := os.Stat(filepath.Join(dir, "DIM1"))
 
+		isActive := e.Name() == activeName
+		displayName := ""
+		if isActive && (e.Name() == "world" || e.Name() == "Bedrock level") && strings.TrimSpace(inst.Name) != "" {
+			displayName = strings.TrimSpace(inst.Name)
+		}
 		worlds = append(worlds, models.WorldInfo{
-			Name:      e.Name(),
-			Edition:   "java",
-			Active:    e.Name() == activeName,
-			SizeBytes: dirSize(dir),
-			HasNether: hasNether == nil || hasDimNether == nil,
-			HasEnd:    hasEnd == nil || hasDimEnd == nil,
-			ModTime:   modTime,
+			Name:        e.Name(),
+			DisplayName: displayName,
+			Edition:     "java",
+			Active:      isActive,
+			SizeBytes:   dirSize(dir),
+			HasNether:   hasNether == nil || hasDimNether == nil,
+			HasEnd:      hasEnd == nil || hasDimEnd == nil,
+			ModTime:     modTime,
 		})
 	}
 	return worlds, nil

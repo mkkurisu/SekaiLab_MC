@@ -716,3 +716,40 @@ func TestAPIWorldlinesAndEcoConfig(t *testing.T) {
 	}
 	_ = mgr.Stop(inst.ID)
 }
+
+func TestConfigNicknamePersistence(t *testing.T) {
+	t.Setenv("SEKAILAB_ARCHIVE_DIR", t.TempDir())
+	store, err := storage.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := engine.NewManager(store)
+	playit := network.NewPlayitManager(store.DataDir(), store.BinDir())
+	srv := NewServer(store, mgr, playit, fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}})
+
+	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewBufferString(`{"nickname":"Lab Member #004","nicknamePrompted":true}`))
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/config failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var cfg models.AppConfig
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Nickname != "Lab Member #004" || !cfg.NicknamePrompted {
+		t.Fatalf("unexpected nickname config: %+v", cfg)
+	}
+
+	// Re-open store from same DataDir to verify atomic persistence
+	reloaded, err := storage.NewStore(store.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rcfg := reloaded.GetConfig()
+	if rcfg.Nickname != "Lab Member #004" || !rcfg.NicknamePrompted {
+		t.Fatalf("nickname did not persist across store reload: %+v", rcfg)
+	}
+}

@@ -149,6 +149,21 @@ export function getAndroidBridge(): AndroidBridge | null {
   return w.SekaiAndroid || null;
 }
 
+export const GITHUB_REPO_URL = 'https://github.com/mkkurisu/SekaiLab_MC';
+export const GITHUB_LICENSE_URL = 'https://github.com/mkkurisu/SekaiLab_MC/blob/main/LICENSE';
+export const HOW_TO_USE_URL = 'https://mkkurisu.github.io/SekaiLab_MC/';
+
+export function formatRoomCodeInput(raw: string): string {
+  const alnum = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
+  if (alnum.length <= 4) return alnum;
+  return `${alnum.slice(0, 4)}-${alnum.slice(4)}`;
+}
+
+export function generateLabMemberNickname(): string {
+  const num = Math.floor(Math.random() * 999) + 1;
+  return `Lab Member #${String(num).padStart(3, '0')}`;
+}
+
 export function openExternalUrl(url: string): void {
   const clean = url.trim();
   if (!clean) return;
@@ -159,7 +174,27 @@ export function openExternalUrl(url: string): void {
         return;
       }
     } catch {
-      // fall through to window.open
+      // fall through
+    }
+  }
+  const w = window as unknown as {
+    runtime?: { BrowserOpenURL?: (u: string) => void };
+    go?: { main?: { App?: { OpenExternalURL?: (u: string) => Promise<void> } } };
+  };
+  if (w.runtime?.BrowserOpenURL) {
+    try {
+      w.runtime.BrowserOpenURL(clean);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  if (w.go?.main?.App?.OpenExternalURL) {
+    try {
+      void w.go.main.App.OpenExternalURL(clean);
+      return;
+    } catch {
+      // fall through
     }
   }
   window.open(clean, '_blank', 'noopener,noreferrer');

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,6 +264,145 @@ func (m *Manager) AppendConsoleWarning(id, text string) {
 	m.appendConsole(id, "WARN", text)
 }
 
+func isBedrockOnlyEngine(eng models.EngineType) bool {
+	return eng == models.EngineBDS || eng == models.EnginePowerNukkitX
+}
+
+func effectiveBedrockPort(inst models.ServerInstance) int {
+	if inst.CrossPlay.Enabled && inst.CrossPlay.BedrockPort > 0 {
+		return inst.CrossPlay.BedrockPort
+	}
+	return inst.BedrockPort
+}
+
+func nextFreePort(start int, used map[int]bool) int {
+	if start <= 0 {
+		start = 25565
+	}
+	for p := start; p <= 65535; p++ {
+		if !used[p] {
+			return p
+		}
+	}
+	return start
+}
+
+func probeTCPPortFree(port int) error {
+	lnAny, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", port))
+	if err != nil {
+		return err
+	}
+	_ = lnAny.Close()
+	lnLocal, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return err
+	}
+	_ = lnLocal.Close()
+	return nil
+}
+
+func probeUDPPortFree(port int) error {
+	pcAny, err := net.ListenPacket("udp4", fmt.Sprintf("0.0.0.0:%d", port))
+	if err != nil {
+		return err
+	}
+	_ = pcAny.Close()
+	pcLocal, err := net.ListenPacket("udp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return err
+	}
+	_ = pcLocal.Close()
+	return nil
+}
+
+func (m *Manager) checkPortConflicts(inst models.ServerInstance) error {
+	wantJava := !isBedrockOnlyEngine(inst.Engine)
+	wantBedrock := isBedrockOnlyEngine(inst.Engine) || inst.CrossPlay.Enabled
+	jPort := inst.JavaPort
+	bPort := effectiveBedrockPort(inst)
+
+	m.mu.Lock()
+	activeIDs := make([]string, 0, len(m.procs)+len(m.sleepProxies))
+	seen := make(map[string]bool)
+	for otherID := range m.procs {
+		if otherID != inst.ID && !seen[otherID] {
+			seen[otherID] = true
+			activeIDs = append(activeIDs, otherID)
+		}
+	}
+	for otherID := range m.sleepProxies {
+		if otherID != inst.ID && !seen[otherID] {
+			seen[otherID] = true
+			activeIDs = append(activeIDs, otherID)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, otherID := range activeIDs {
+		other, err := m.store.GetInstance(otherID)
+		if err != nil {
+			continue
+		}
+		if wantJava && jPort > 0 && !isBedrockOnlyEngine(other.Engine) && other.JavaPort == jPort {
+			return fmt.Errorf("%s", Tr(
+				fmt.Sprintf("Port çakışması: TCP %d portu zaten '%s' (%s) sunucusu tarafından kullanılıyor. Sunucu ayarlarından farklı bir Java portu seçin.", jPort, other.Name, other.ID),
+				fmt.Sprintf("Port conflict: TCP port %d is already in use by server '%s' (%s). Choose a different Java port in Server Settings.", jPort, other.Name, other.ID),
+			))
+		}
+		if wantBedrock && bPort > 0 && (isBedrockOnlyEngine(other.Engine) || other.CrossPlay.Enabled) && effectiveBedrockPort(other) == bPort {
+			return fmt.Errorf("%s", Tr(
+				fmt.Sprintf("Port çakışması: UDP %d portu zaten '%s' (%s) sunucusu tarafından kullanılıyor. Sunucu ayarlarından farklı bir Bedrock portu seçin.", bPort, other.Name, other.ID),
+				fmt.Sprintf("Port conflict: UDP port %d is already in use by server '%s' (%s). Choose a different Bedrock port in Server Settings.", bPort, other.Name, other.ID),
+			))
+		}
+	}
+
+	allInstances := m.store.ListInstances()
+	if wantJava && jPort > 0 {
+		if err := probeTCPPortFree(jPort); err != nil {
+			conflictName := ""
+			for _, other := range allInstances {
+				if other.ID != inst.ID && !isBedrockOnlyEngine(other.Engine) && other.JavaPort == jPort {
+					conflictName = other.Name
+					break
+				}
+			}
+			if conflictName != "" {
+				return fmt.Errorf("%s", Tr(
+					fmt.Sprintf("TCP %d portu sistemde kullanımda (olasılıkla '%s' sunucusu): %v", jPort, conflictName, err),
+					fmt.Sprintf("TCP port %d is already bound on this host (possibly '%s'): %v", jPort, conflictName, err),
+				))
+			}
+			return fmt.Errorf("%s", Tr(
+				fmt.Sprintf("TCP %d portu başka bir işlem tarafından kullanılıyor: %v", jPort, err),
+				fmt.Sprintf("TCP port %d is already in use by another process: %v", jPort, err),
+			))
+		}
+	}
+	if wantBedrock && bPort > 0 {
+		if err := probeUDPPortFree(bPort); err != nil {
+			conflictName := ""
+			for _, other := range allInstances {
+				if other.ID != inst.ID && (isBedrockOnlyEngine(other.Engine) || other.CrossPlay.Enabled) && effectiveBedrockPort(other) == bPort {
+					conflictName = other.Name
+					break
+				}
+			}
+			if conflictName != "" {
+				return fmt.Errorf("%s", Tr(
+					fmt.Sprintf("UDP %d portu sistemde kullanımda (olasılıkla '%s' sunucusu): %v", bPort, conflictName, err),
+					fmt.Sprintf("UDP port %d is already bound on this host (possibly '%s'): %v", bPort, conflictName, err),
+				))
+			}
+			return fmt.Errorf("%s", Tr(
+				fmt.Sprintf("UDP %d portu başka bir işlem tarafından kullanılıyor: %v", bPort, err),
+				fmt.Sprintf("UDP port %d is already in use by another process: %v", bPort, err),
+			))
+		}
+	}
+	return nil
+}
+
 func (m *Manager) CreateServer(req models.ServerInstance) (models.ServerInstance, error) {
 	if strings.TrimSpace(req.Name) == "" {
 		return req, fmt.Errorf("sunucu adi bos olamaz")
@@ -272,15 +412,38 @@ func (m *Manager) CreateServer(req models.ServerInstance) (models.ServerInstance
 		_, _ = rand.Read(buf)
 		req.ID = "srv-" + hex.EncodeToString(buf)
 	}
+	usedJava := make(map[int]bool)
+	usedBedrock := make(map[int]bool)
+	for _, ex := range m.store.ListInstances() {
+		if ex.JavaPort > 0 {
+			usedJava[ex.JavaPort] = true
+		}
+		if ex.BedrockPort > 0 {
+			usedBedrock[ex.BedrockPort] = true
+		}
+		if ex.CrossPlay.BedrockPort > 0 {
+			usedBedrock[ex.CrossPlay.BedrockPort] = true
+		}
+	}
 	if req.JavaPort <= 0 {
 		req.JavaPort = 25565
 	}
-	if req.BedrockPort <= 0 {
-		req.BedrockPort = 19132
+	if usedJava[req.JavaPort] {
+		req.JavaPort = nextFreePort(req.JavaPort, usedJava)
 	}
-	if req.CrossPlay.BedrockPort <= 0 {
-		req.CrossPlay.BedrockPort = req.BedrockPort
+
+	bPort := req.BedrockPort
+	if req.CrossPlay.Enabled && req.CrossPlay.BedrockPort > 0 {
+		bPort = req.CrossPlay.BedrockPort
 	}
+	if bPort <= 0 {
+		bPort = 19132
+	}
+	if usedBedrock[bPort] {
+		bPort = nextFreePort(bPort, usedBedrock)
+	}
+	req.BedrockPort = bPort
+	req.CrossPlay.BedrockPort = bPort
 	if req.MemoryMB <= 0 {
 		req.MemoryMB = 2048
 	}
@@ -469,6 +632,10 @@ func (m *Manager) startInternal(id string, fromWatchdog bool) error {
 		_ = os.WriteFile(filepath.Join(inst.Path, "eula.txt"), []byte("# SekaiLab MC\neula=true\n"), 0o644)
 	}
 	_ = SyncServerSettings(inst)
+
+	if err := m.checkPortConflicts(inst); err != nil {
+		return err
+	}
 
 	if !hasRunnableServerArtifact(inst) {
 		if inst.Engine == models.EngineBDS {

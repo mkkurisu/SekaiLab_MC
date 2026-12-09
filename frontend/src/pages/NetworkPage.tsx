@@ -25,7 +25,7 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { apiFetch, copyTextSafe, openExternalUrl, pasteTextSafe } from '../lib/api';
+import { apiFetch, copyTextSafe, formatRoomCodeInput, openExternalUrl, pasteTextSafe } from '../lib/api';
 import { Lang, translations } from '../lib/i18n';
 import {
   AppConfig,
@@ -109,13 +109,16 @@ export const NetworkPage: React.FC<Props> = ({
   const [customTurnPass, setCustomTurnPass] = useState('');
 
   const [irohTab, setIrohTab] = useState<'host' | 'join'>(() => (server ? 'host' : 'join'));
-  const [irohInput, setIrohInput] = useState('');
+  const [irohJoinMode, setIrohJoinMode] = useState<'code' | 'ticket'>('code');
+  const [irohCodeInput, setIrohCodeInput] = useState('');
+  const [irohTicketInput, setIrohTicketInput] = useState('');
 
   const [vpsHost, setVpsHost] = useState('');
   const [vpsCtrlPort, setVpsCtrlPort] = useState('25590');
   const [vpsSecret, setVpsSecret] = useState('');
   const [vpsRemoteJava, setVpsRemoteJava] = useState('0');
   const [vpsRemoteBedrock, setVpsRemoteBedrock] = useState('0');
+  const [vpsArch, setVpsArch] = useState<'amd64' | 'arm64'>('amd64');
 
   const [pinggyRegion, setPinggyRegion] = useState('eu');
   const [pinggyToken, setPinggyToken] = useState('');
@@ -388,14 +391,15 @@ export const NetworkPage: React.FC<Props> = ({
   };
 
   const startIrohJoin = async () => {
-    if (!irohInput.trim()) return;
+    const rawTarget = (irohJoinMode === 'code' ? irohCodeInput : irohTicketInput).trim();
+    if (!rawTarget) return;
     setBusyIroh(true);
     setMsg('');
     try {
       await apiFetch<IrohState>('/api/network/iroh/join', {
         method: 'POST',
         body: JSON.stringify({
-          ticketOrCode: irohInput.trim(),
+          ticketOrCode: rawTarget,
           preferredPort: 25565,
           preferredJavaPort: 25565,
           preferredBedrockPort: 19132,
@@ -797,7 +801,8 @@ export const NetworkPage: React.FC<Props> = ({
             <div className="grid gap-2.5 sm:grid-cols-12">
               <input
                 value={p2pCodeInput}
-                onChange={(e) => setP2PCodeInput(e.target.value.toUpperCase())}
+                onChange={(e) => setP2PCodeInput(formatRoomCodeInput(e.target.value))}
+                maxLength={9}
                 placeholder={t.p2pJoinPlaceholder}
                 className="rounded-2xl border border-white/15 bg-slate-950/85 px-4 py-2.5 text-center font-mono text-sm font-bold tracking-widest text-white outline-none focus:border-cyan-400 sm:col-span-5"
               />
@@ -811,7 +816,7 @@ export const NetworkPage: React.FC<Props> = ({
                 type="button"
                 onClick={async () => {
                   const clip = await pasteTextSafe();
-                  if (clip) setP2PCodeInput(clip.trim().toUpperCase());
+                  if (clip) setP2PCodeInput(formatRoomCodeInput(clip));
                 }}
                 className="flex items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/10 sm:col-span-2"
               >
@@ -1198,35 +1203,76 @@ export const NetworkPage: React.FC<Props> = ({
       ) : (
         <div className="mt-4">
           {!iroh?.running || iroh.mode !== 'join' ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/10 bg-slate-950/50 p-4">
-              <div className="flex min-w-[220px] flex-1 items-center gap-2">
-                <input
-                  value={irohInput}
-                  onChange={(e) => setIrohInput(e.target.value)}
-                  placeholder={t.irohJoinPlaceholder}
-                  className="w-full rounded-xl border border-white/15 bg-slate-950 px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-cyan-400"
-                />
+            <div className="space-y-3 rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+              <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={async () => {
-                    const pasted = await pasteTextSafe();
-                    if (pasted) setIrohInput(pasted.trim());
-                  }}
-                  className="shrink-0 rounded-xl border border-white/15 bg-white/5 p-2.5 text-slate-300 hover:bg-white/10"
-                  title={t.p2pPasteBtn}
+                  onClick={() => setIrohJoinMode('code')}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    irohJoinMode === 'code'
+                      ? 'border-cyan-500/40 bg-cyan-500/20 text-cyan-200'
+                      : 'border-white/10 bg-white/5 text-slate-400 hover:text-white'
+                  }`}
                 >
-                  <ClipboardPaste className="h-4 w-4" />
+                  {t.irohJoinModeCode}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIrohJoinMode('ticket')}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    irohJoinMode === 'ticket'
+                      ? 'border-cyan-500/40 bg-cyan-500/20 text-cyan-200'
+                      : 'border-white/10 bg-white/5 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {t.irohJoinModeTicket}
                 </button>
               </div>
-              <button
-                type="button"
-                disabled={busyIroh || !irohInput.trim()}
-                onClick={startIrohJoin}
-                className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-5 py-2.5 text-xs font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
-              >
-                {busyIroh ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
-                {t.irohJoinBtn}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-[220px] flex-1 items-center gap-2">
+                  {irohJoinMode === 'code' ? (
+                    <input
+                      value={irohCodeInput}
+                      onChange={(e) => setIrohCodeInput(formatRoomCodeInput(e.target.value))}
+                      maxLength={9}
+                      placeholder={t.irohJoinCodePlaceholder}
+                      className="w-full rounded-xl border border-white/15 bg-slate-950 px-3.5 py-2.5 text-center font-mono text-sm font-bold tracking-widest text-white outline-none focus:border-cyan-400"
+                    />
+                  ) : (
+                    <input
+                      value={irohTicketInput}
+                      onChange={(e) => setIrohTicketInput(e.target.value)}
+                      placeholder={t.irohJoinTicketPlaceholder}
+                      className="w-full rounded-xl border border-white/15 bg-slate-950 px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-cyan-400"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pasted = await pasteTextSafe();
+                      if (!pasted) return;
+                      if (irohJoinMode === 'code') {
+                        setIrohCodeInput(formatRoomCodeInput(pasted));
+                      } else {
+                        setIrohTicketInput(pasted.trim());
+                      }
+                    }}
+                    className="shrink-0 rounded-xl border border-white/15 bg-white/5 p-2.5 text-slate-300 hover:bg-white/10"
+                    title={t.p2pPasteBtn}
+                  >
+                    <ClipboardPaste className="h-4 w-4" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyIroh || !(irohJoinMode === 'code' ? irohCodeInput : irohTicketInput).trim()}
+                  onClick={startIrohJoin}
+                  className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-5 py-2.5 text-xs font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
+                >
+                  {busyIroh ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                  {t.irohJoinBtn}
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-3">
@@ -1290,7 +1336,17 @@ export const NetworkPage: React.FC<Props> = ({
   );
 
   const renderBYOVPSCard = () => {
-    const vpsRelayCmd = `./sekailab-daemon-linux-amd64 --relay --relay-port ${Number.parseInt(vpsCtrlPort, 10) || 25590} --relay-secret "${vpsSecret.trim() || 'CHANGE_ME_SECRET'}" --relay-java-port ${Number.parseInt(vpsRemoteJava, 10) || 25565} --relay-bedrock-port ${Number.parseInt(vpsRemoteBedrock, 10) || 19132}`;
+    const ctrlPortNum = Number.parseInt(vpsCtrlPort, 10) || 25590;
+    const remoteJavaNum = Number.parseInt(vpsRemoteJava, 10) || 25565;
+    const remoteBedrockNum = Number.parseInt(vpsRemoteBedrock, 10) || 19132;
+    const safeSecret = vpsSecret.trim() || 'CHANGE_ME_SECRET';
+    const binName = `sekailab-daemon-linux-${vpsArch}`;
+    const vpsDownloadCmd = `curl -fL "https://github.com/mkkurisu/SekaiLab_MC/releases/latest/download/${binName}" -o ${binName} && chmod +x ${binName}`;
+    const vpsRelayCmd = `./${binName} --relay --relay-port ${ctrlPortNum} --relay-secret "${safeSecret}" --relay-java-port ${remoteJavaNum} --relay-bedrock-port ${remoteBedrockNum}`;
+    const firewallHint = t.byovpsFirewallHint
+      .replace('{ctrlPort}', String(ctrlPortNum))
+      .replace('{javaPort}', String(remoteJavaNum))
+      .replace('{bedrockPort}', String(remoteBedrockNum));
     return (
       <div className="glass-panel rounded-3xl border border-amber-500/30 p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1412,20 +1468,62 @@ export const NetworkPage: React.FC<Props> = ({
           </div>
         )}
 
-        <div className="mt-3 rounded-2xl border border-white/10 bg-slate-950/70 p-3">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-300">
-            <span>{t.byovpsVpsCmdLabel}</span>
-            <button
-              type="button"
-              onClick={() => copyText('vps-cmd', vpsRelayCmd)}
-              className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
-            >
-              {copiedKey === 'vps-cmd' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-              {copiedKey === 'vps-cmd' ? t.copied : t.copy}
-            </button>
+        <div className="mt-3 space-y-3 rounded-2xl border border-white/10 bg-slate-950/70 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-300">{t.byovpsArchLabel}</span>
+            <div className="flex items-center gap-1.5">
+              {(['amd64', 'arm64'] as const).map((arch) => (
+                <button
+                  key={arch}
+                  type="button"
+                  onClick={() => setVpsArch(arch)}
+                  className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold transition ${
+                    vpsArch === arch
+                      ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                      : 'border-white/10 bg-white/5 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {arch}
+                </button>
+              ))}
+            </div>
           </div>
-          <code className="mt-1.5 block break-all font-mono text-[11px] text-amber-200">{vpsRelayCmd}</code>
-          <p className="mt-1.5 text-[11px] text-slate-400">{t.byovpsVpsCmdHint}</p>
+
+          <div>
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-300">
+              <span>{t.byovpsDownloadCmdLabel}</span>
+              <button
+                type="button"
+                onClick={() => copyText('vps-dl', vpsDownloadCmd)}
+                className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
+              >
+                {copiedKey === 'vps-dl' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === 'vps-dl' ? t.copied : t.copy}
+              </button>
+            </div>
+            <code className="mt-1.5 block break-all rounded-lg border border-white/10 bg-slate-900/80 px-2.5 py-1.5 font-mono text-[11px] text-cyan-200">
+              {vpsDownloadCmd}
+            </code>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-300">
+              <span>{t.byovpsVpsCmdLabel}</span>
+              <button
+                type="button"
+                onClick={() => copyText('vps-cmd', vpsRelayCmd)}
+                className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
+              >
+                {copiedKey === 'vps-cmd' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === 'vps-cmd' ? t.copied : t.copy}
+              </button>
+            </div>
+            <code className="mt-1.5 block break-all rounded-lg border border-white/10 bg-slate-900/80 px-2.5 py-1.5 font-mono text-[11px] text-amber-200">
+              {vpsRelayCmd}
+            </code>
+          </div>
+
+          <p className="text-[11px] text-slate-400">{firewallHint}</p>
         </div>
 
         {byovps?.lastError && !byovps.running && (

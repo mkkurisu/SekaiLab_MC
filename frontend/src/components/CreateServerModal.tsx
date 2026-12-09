@@ -13,13 +13,14 @@ interface Props {
   lang: Lang;
   isAndroid: boolean;
   javaDetected?: boolean;
+  existingServers?: ServerInstance[];
   onEnsureJava?: (onReady: () => void) => void;
   onCreated: (inst: ServerInstance) => void;
 }
 
 type ModeChoice = 'crossplay' | 'java' | 'bedrock';
 
-export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndroid, javaDetected, onEnsureJava, onCreated }) => {
+export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndroid, javaDetected, existingServers = [], onEnsureJava, onCreated }) => {
   const t = translations[lang].wizard;
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [mode, setMode] = useState<ModeChoice>('crossplay');
@@ -72,6 +73,21 @@ export const CreateServerModal: React.FC<Props> = ({ open, onClose, lang, isAndr
     setImportJob(null);
     setImportWarnings([]);
     setError('');
+
+    const usedJava = new Set<number>();
+    const usedBedrock = new Set<number>();
+    for (const s of existingServers) {
+      if (s.javaPort > 0) usedJava.add(s.javaPort);
+      if (s.bedrockPort > 0) usedBedrock.add(s.bedrockPort);
+      if (s.crossPlay?.bedrockPort && s.crossPlay.bedrockPort > 0) usedBedrock.add(s.crossPlay.bedrockPort);
+    }
+    let nextJava = 25565;
+    while (usedJava.has(nextJava) && nextJava < 65535) nextJava += 1;
+    let nextBedrock = 19132;
+    while (usedBedrock.has(nextBedrock) && nextBedrock < 65535) nextBedrock += 1;
+    setJavaPort(nextJava);
+    setBedrockPort(nextBedrock);
+
     if (engines.length > 0) return;
     apiFetch<EngineDescriptor[]>('/api/catalog/engines')
       .then(setEngines)

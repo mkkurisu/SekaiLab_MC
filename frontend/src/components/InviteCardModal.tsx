@@ -20,6 +20,7 @@ interface Props {
   javaAddress?: string;
   bedrockAddress?: string;
   p2pRoomCode?: string;
+  nickname?: string;
   playerCount?: number;
   maxPlayers?: number;
   lang: Lang;
@@ -63,6 +64,42 @@ function biomePalette(spawnBiome?: string): { primary: string; secondary: string
   return { primary: '#10b981', secondary: '#06b6d4' };
 }
 
+function truncateCanvasText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
+  if (maxW <= 12) return '…';
+  if (ctx.measureText(text).width <= maxW) return text;
+  let end = text.length;
+  while (end > 1 && ctx.measureText(`${text.slice(0, end)}…`).width > maxW) {
+    end -= 1;
+  }
+  return `${text.slice(0, end)}…`;
+}
+
+function drawNicknameBadge(
+  ctx: CanvasRenderingContext2D,
+  nick: string,
+  x: number,
+  baselineY: number,
+  maxWidth: number,
+): number {
+  ctx.save();
+  ctx.font = '700 13px system-ui, -apple-system, Segoe UI, sans-serif';
+  const padX = 10;
+  const label = truncateCanvasText(ctx, nick, Math.max(24, maxWidth - padX * 2));
+  const w = Math.min(maxWidth, ctx.measureText(label).width + padX * 2);
+  const h = 24;
+  const topY = baselineY - 17;
+  drawRoundedRect(ctx, x, topY, w, h, 8);
+  ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.5)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = '#67e8f9';
+  ctx.fillText(label, x + padX, baselineY);
+  ctx.restore();
+  return w;
+}
+
 export const InviteCardModal: React.FC<Props> = ({
   open,
   onClose,
@@ -70,6 +107,7 @@ export const InviteCardModal: React.FC<Props> = ({
   javaAddress,
   bedrockAddress,
   p2pRoomCode,
+  nickname,
   playerCount = 0,
   maxPlayers = 20,
   lang,
@@ -314,23 +352,58 @@ export const InviteCardModal: React.FC<Props> = ({
           ctx.fillStyle = '#94a3b8';
           ctx.font = '600 13px system-ui, -apple-system, Segoe UI, sans-serif';
           ctx.fillText(ti.activeWorldlineLabel.toUpperCase(), fx, fy + fh + 26);
+
+          const cleanNick = (nickname || '').trim();
+          const nameY = fy + fh + 52;
           ctx.fillStyle = '#f8fafc';
           ctx.font = '700 20px system-ui, -apple-system, Segoe UI, sans-serif';
-          ctx.fillText(activeWL.name, fx, fy + fh + 52);
+          if (cleanNick) {
+            ctx.save();
+            ctx.font = '700 13px system-ui, -apple-system, Segoe UI, sans-serif';
+            const desiredPillW = Math.min(160, ctx.measureText(cleanNick).width + 20);
+            ctx.restore();
+            const maxWlW = Math.max(80, fw - desiredPillW - 10);
+            const shownWl = truncateCanvasText(ctx, activeWL.name, maxWlW);
+            ctx.fillText(shownWl, fx, nameY);
+            const wlW = ctx.measureText(shownWl).width;
+            drawNicknameBadge(ctx, cleanNick, fx + wlW + 10, nameY - 2, fw - wlW - 10);
+          } else {
+            ctx.fillText(truncateCanvasText(ctx, activeWL.name, fw), fx, nameY);
+          }
         }
       }
 
       // Footer
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
+      const cleanNick = (nickname || '').trim();
+      const footerY = H - 46;
+      const rightBrand = 'SekaiLab MC • mkkurisu';
       ctx.font = '600 15px system-ui, -apple-system, Segoe UI, sans-serif';
-      ctx.fillText(`World: ${server.activeWorld} • SekaiLab MC • mkkurisu`, 56, H - 46);
+      const rightW = ctx.measureText(rightBrand).width;
+
+      if (!thumbImg) {
+        const wlText = `${ti.activeWorldlineLabel}: ${activeWL?.name || server.activeWorld}`;
+        const maxLeftW = cleanNick ? W - 112 - rightW - 190 : W - 112 - rightW - 24;
+        const shownLeft = truncateCanvasText(ctx, wlText, maxLeftW);
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+        ctx.fillText(shownLeft, 56, footerY);
+        if (cleanNick) {
+          const leftW = ctx.measureText(shownLeft).width;
+          const availNickW = Math.max(60, W - 56 - rightW - 20 - (56 + leftW + 12));
+          drawNicknameBadge(ctx, cleanNick, 56 + leftW + 12, footerY - 1, Math.min(200, availNickW));
+        }
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
+        ctx.fillText(rightBrand, W - 56 - rightW, footerY);
+      } else {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
+        ctx.fillText(`World: ${server.activeWorld} • ${rightBrand}`, 56, footerY);
+      }
     };
 
     void render();
     return () => {
       cancelled = true;
     };
-  }, [open, server, javaAddress, bedrockAddress, p2pRoomCode, playerCount, maxPlayers, tagline, activeWL, ti.activeWorldlineLabel, ti.p2pRoomLabel]);
+  }, [open, server, javaAddress, bedrockAddress, p2pRoomCode, nickname, playerCount, maxPlayers, tagline, activeWL, ti.activeWorldlineLabel, ti.p2pRoomLabel]);
 
   if (!open) return null;
 
@@ -433,6 +506,21 @@ export const InviteCardModal: React.FC<Props> = ({
 
         <div className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950 shadow-2xl">
           <canvas ref={canvasRef} width={1200} height={630} className="block h-auto w-full" />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-[11px] uppercase tracking-wider text-slate-400">{ti.activeWorldlineLabel}:</span>
+            <span className="font-semibold text-white">{activeWL?.name || server.activeWorld}</span>
+            {nickname?.trim() && (
+              <span className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-bold text-cyan-200">
+                {nickname.trim()}
+              </span>
+            )}
+          </div>
+          {activeWL?.divergence && (
+            <span className="font-mono text-[11px] font-semibold text-amber-300">WL {activeWL.divergence}</span>
+          )}
         </div>
 
         <div>

@@ -99,6 +99,18 @@ func (a *App) GetAPIBaseURL() string {
 	return "http://127.0.0.1:25580"
 }
 
+// OpenExternalURL opens an http/https URL in the user's default system browser.
+func (a *App) OpenExternalURL(url string) {
+	if a.ctx == nil {
+		return
+	}
+	clean := strings.TrimSpace(url)
+	if !strings.HasPrefix(clean, "https://") && !strings.HasPrefix(clean, "http://") {
+		return
+	}
+	wailsRuntime.BrowserOpenURL(a.ctx, clean)
+}
+
 // SaveImageFile opens a native OS Save dialog and writes decoded PNG bytes to disk.
 func (a *App) SaveImageFile(filename, base64Data string) (string, error) {
 	if a.ctx == nil {

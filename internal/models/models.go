@@ -132,6 +132,8 @@ type AppConfig struct {
 	BYOVPSHost             string `json:"byoVpsHost,omitempty"`
 	BYOVPSPort             int    `json:"byoVpsPort,omitempty"`
 	BYOVPSSecret           string `json:"byoVpsSecret,omitempty"`
+	Nickname               string `json:"nickname,omitempty"`
+	NicknamePrompted       bool   `json:"nicknamePrompted,omitempty"`
 }
 
 // TURNRelayEnabled returns whether P2P sessions may automatically fall back to a TURN relay on symmetric NAT.
@@ -306,13 +308,14 @@ type PackInfo struct {
 }
 
 type WorldInfo struct {
-	Name      string    `json:"name"`
-	Edition   string    `json:"edition"` // "java", "bedrock"
-	Active    bool      `json:"active"`
-	SizeBytes int64     `json:"sizeBytes"`
-	HasNether bool      `json:"hasNether"`
-	HasEnd    bool      `json:"hasEnd"`
-	ModTime   time.Time `json:"modTime"`
+	Name        string    `json:"name"`
+	DisplayName string    `json:"displayName,omitempty"`
+	Edition     string    `json:"edition"` // "java", "bedrock"
+	Active      bool      `json:"active"`
+	SizeBytes   int64     `json:"sizeBytes"`
+	HasNether   bool      `json:"hasNether"`
+	HasEnd      bool      `json:"hasEnd"`
+	ModTime     time.Time `json:"modTime"`
 }
 
 type BackupInfo struct {

@@ -102,6 +102,8 @@ export interface AppConfig {
   byovpsHost?: string;
   byovpsPort?: number;
   byovpsSecret?: string;
+  nickname?: string;
+  nicknamePrompted?: boolean;
 }
 
 export interface ConsoleLine {
@@ -260,6 +262,7 @@ export interface PackInfo {
 
 export interface WorldInfo {
   name: string;
+  displayName?: string;
   edition: string;
   active: boolean;
   sizeBytes: number;

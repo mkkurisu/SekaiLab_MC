@@ -624,6 +624,128 @@ func (im *IrohManager) appendLogLocked(line string) {
 	appendLogToState(&im.state, line)
 }
 
+func setEnvDefault(env []string, key, val string, force bool) []string {
+	if strings.TrimSpace(key) == "" || strings.TrimSpace(val) == "" {
+		return env
+	}
+	prefix := key + "="
+	for i, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			cur := strings.TrimSpace(strings.TrimPrefix(kv, prefix))
+			if cur != "" && !force {
+				return env
+			}
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func getEnvFromSlice(env []string, key string) string {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(kv, prefix))
+		}
+	}
+	return ""
+}
+
+func buildDPipeEnv() []string {
+	env := append([]string(nil), os.Environ()...)
+	env = setEnvDefault(env, "RUST_BACKTRACE", "1", false)
+
+	homeFallback := ""
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		homeFallback = h
+	}
+	if homeFallback == "" {
+		homeFallback = os.TempDir()
+	}
+	env = setEnvDefault(env, "HOME", homeFallback, false)
+	env = setEnvDefault(env, "TMPDIR", os.TempDir(), false)
+
+	if detectDPipeTargetOS() == "android" {
+		if getEnvFromSlice(env, "SSL_CERT_FILE") == "" {
+			var candidates []string
+			if tmpDir := getEnvFromSlice(env, "TMPDIR"); tmpDir != "" {
+				candidates = append(candidates, filepath.Join(filepath.Dir(tmpDir), "cacerts.pem"))
+			}
+			if dataDir := getEnvFromSlice(env, "SEKAILAB_DATA_DIR"); dataDir != "" {
+				candidates = append(candidates, filepath.Join(filepath.Dir(dataDir), "cacerts.pem"))
+			}
+			for _, cand := range candidates {
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Size() > 0 {
+					env = setEnvDefault(env, "SSL_CERT_FILE", cand, true)
+					break
+				}
+			}
+		}
+		if getEnvFromSlice(env, "SSL_CERT_DIR") == "" {
+			var dirs []string
+			for _, p := range []string{
+				"/apex/com.android.conscrypt/cacerts",
+				"/system/etc/security/cacerts",
+				"/data/misc/user/0/cacerts-added",
+				"/data/misc/keychain/certs-added",
+			} {
+				if entries, err := os.ReadDir(p); err == nil && len(entries) > 0 {
+					dirs = append(dirs, p)
+				}
+			}
+			if len(dirs) > 0 {
+				env = setEnvDefault(env, "SSL_CERT_DIR", strings.Join(dirs, ":"), true)
+			}
+		}
+	}
+	return env
+}
+
+func summarizeDPipeStderr(stderrLines, fallbackLogs []string) string {
+	src := stderrLines
+	if len(src) == 0 {
+		src = fallbackLogs
+	}
+	if len(src) == 0 {
+		return ""
+	}
+	var panicLines []string
+	var nonEmpty []string
+	for _, raw := range src {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		nonEmpty = append(nonEmpty, clean)
+		low := strings.ToLower(clean)
+		if strings.Contains(low, "panicked at") ||
+			strings.Contains(low, "thread '") ||
+			strings.Contains(low, "error:") ||
+			strings.Contains(low, "fatal") ||
+			strings.Contains(low, "abort") ||
+			strings.Contains(low, "caused by") {
+			panicLines = append(panicLines, clean)
+		}
+	}
+	chosen := panicLines
+	if len(chosen) == 0 {
+		chosen = nonEmpty
+	}
+	if len(chosen) == 0 {
+		return ""
+	}
+	if len(chosen) > 3 {
+		chosen = chosen[len(chosen)-3:]
+	}
+	summary := strings.Join(chosen, " | ")
+	const maxLen = 320
+	if len(summary) > maxLen {
+		summary = summary[:maxLen-3] + "..."
+	}
+	return summary
+}
+
 func applyDPipeEvent(state *models.IrohState, line string) (eventType, ticket string, handled bool) {
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "{") {
@@ -774,6 +896,7 @@ func (im *IrohManager) startHostWithBus(opts IrohHostOptions, bus p2pSignalBus) 
 	im.mu.Unlock()
 
 	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.Env = buildDPipeEnv()
 	configurePlayitWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -813,8 +936,12 @@ func (im *IrohManager) startHostWithBus(opts IrohHostOptions, bus p2pSignalBus) 
 
 	ticketCh := make(chan string, 1)
 	var ticketOnce sync.Once
+	var stderrBuf []string
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
 
 	scanStdout := func(r io.Reader) {
+		defer ioWG.Done()
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 4096), 256*1024)
 		for sc.Scan() {
@@ -838,13 +965,21 @@ func (im *IrohManager) startHostWithBus(opts IrohHostOptions, bus p2pSignalBus) 
 	}
 
 	scanStderr := func(r io.Reader) {
+		defer ioWG.Done()
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 4096), 256*1024)
 		for sc.Scan() {
 			line := sc.Text()
+			clean := strings.TrimSpace(line)
 			im.mu.Lock()
 			if im.stopSeq == seq {
 				im.appendLogLocked(line)
+				if clean != "" {
+					stderrBuf = append(stderrBuf, clean)
+					if len(stderrBuf) > 40 {
+						stderrBuf = stderrBuf[len(stderrBuf)-40:]
+					}
+				}
 			}
 			im.mu.Unlock()
 			if tok := extractDumbpipeTicket(line); tok != "" {
@@ -860,9 +995,8 @@ func (im *IrohManager) startHostWithBus(opts IrohHostOptions, bus p2pSignalBus) 
 
 	exitCh := make(chan error, 1)
 	go func() {
+		ioWG.Wait()
 		waitErr := cmd.Wait()
-		close(doneCh)
-		exitCh <- waitErr
 		im.mu.Lock()
 		if im.stopSeq == seq {
 			im.state.Running = false
@@ -873,17 +1007,27 @@ func (im *IrohManager) startHostWithBus(opts IrohHostOptions, bus p2pSignalBus) 
 			im.state.Reconnecting = false
 			im.state.ReconnectReason = ""
 			if waitErr != nil && ctx.Err() == nil && im.state.LastError == "" {
-				im.state.LastError = fmt.Sprintf("D-Pipe kapandi: %v", waitErr)
+				if detail := summarizeDPipeStderr(stderrBuf, im.state.Logs); detail != "" {
+					im.state.LastError = fmt.Sprintf("D-Pipe kapandi (%v): %s", waitErr, detail)
+				} else {
+					im.state.LastError = fmt.Sprintf("D-Pipe kapandi: %v", waitErr)
+				}
 			}
 		}
 		im.mu.Unlock()
+		close(doneCh)
+		exitCh <- waitErr
 	}()
 
 	var ticket string
 	select {
 	case ticket = <-ticketCh:
 	case wErr := <-exitCh:
+		stBeforeStop := im.Status()
 		_ = im.Stop()
+		if stBeforeStop.LastError != "" {
+			return im.Status(), errors.New(stBeforeStop.LastError)
+		}
 		if wErr == nil {
 			wErr = errors.New("D-Pipe cikis yapti")
 		}
@@ -1085,6 +1229,7 @@ func (im *IrohManager) startJoinWithBus(opts IrohJoinOptions, bus p2pSignalBus, 
 	}
 
 	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.Env = buildDPipeEnv()
 	configurePlayitWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1126,7 +1271,12 @@ func (im *IrohManager) startJoinWithBus(opts IrohJoinOptions, bus p2pSignalBus, 
 	im.state.LocalBedrockAddr = localUDPAddr
 	im.mu.Unlock()
 
+	var stderrBuf []string
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
+
 	scanStdout := func(r io.Reader) {
+		defer ioWG.Done()
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 4096), 256*1024)
 		for sc.Scan() {
@@ -1143,13 +1293,21 @@ func (im *IrohManager) startJoinWithBus(opts IrohJoinOptions, bus p2pSignalBus, 
 	}
 
 	scanStderr := func(r io.Reader) {
+		defer ioWG.Done()
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 4096), 256*1024)
 		for sc.Scan() {
 			line := sc.Text()
+			clean := strings.TrimSpace(line)
 			im.mu.Lock()
 			if im.stopSeq == seq {
 				im.appendLogLocked(line)
+				if clean != "" {
+					stderrBuf = append(stderrBuf, clean)
+					if len(stderrBuf) > 40 {
+						stderrBuf = stderrBuf[len(stderrBuf)-40:]
+					}
+				}
 			}
 			im.mu.Unlock()
 		}
@@ -1159,8 +1317,8 @@ func (im *IrohManager) startJoinWithBus(opts IrohJoinOptions, bus p2pSignalBus, 
 	go scanStderr(stderr)
 
 	go func() {
+		ioWG.Wait()
 		waitErr := cmd.Wait()
-		close(doneCh)
 		im.mu.Lock()
 		if im.stopSeq == seq {
 			im.state.Running = false
@@ -1171,10 +1329,15 @@ func (im *IrohManager) startJoinWithBus(opts IrohJoinOptions, bus p2pSignalBus, 
 			im.state.Reconnecting = false
 			im.state.ReconnectReason = ""
 			if waitErr != nil && ctx.Err() == nil && im.state.LastError == "" {
-				im.state.LastError = fmt.Sprintf("D-Pipe baglantisi koptu: %v", waitErr)
+				if detail := summarizeDPipeStderr(stderrBuf, im.state.Logs); detail != "" {
+					im.state.LastError = fmt.Sprintf("D-Pipe baglantisi koptu (%v): %s", waitErr, detail)
+				} else {
+					im.state.LastError = fmt.Sprintf("D-Pipe baglantisi koptu: %v", waitErr)
+				}
 			}
 		}
 		im.mu.Unlock()
+		close(doneCh)
 	}()
 
 	if !disableLAN && wantJava && localTCPPort > 0 {
