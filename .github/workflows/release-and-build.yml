@@ -259,18 +259,38 @@ jobs:
     needs: [build-windows, build-linux, build-android]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download Windows Release Artifacts
+        uses: actions/download-artifact@v4
         with:
-          path: release-assets
-          merge-multiple: true
+          name: sekailab-mc-windows
+          path: release-files
+
+      - name: Download Linux Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sekailab-mc-linux
+          path: release-files
+
+      - name: Download Android Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sekailab-mc-android
+          path: release-files
 
       - name: Generate SHA256 Checksums
-        working-directory: release-assets
+        working-directory: release-files
         run: |
-          sha256sum * > SHA256SUMS.txt
+          rm -f SHA256SUMS.txt
+          mapfile -d '' -t FILES < <(find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\0' | LC_ALL=C sort -z)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No release files found in release-files/ to checksum." >&2
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: release-assets/*
+          files: release-files/*
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true

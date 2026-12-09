@@ -24,17 +24,30 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          REL_JSON=$(gh api "repos/${{ github.repository }}/releases/latest" 2>/dev/null || true)
-          if [ -z "$REL_JSON" ]; then
-            echo "No published GitHub Release found yet; keeping source build active."
+          if [ "${{ github.event_name }}" = "release" ] && [ "${{ github.event.release.prerelease }}" = "true" ]; then
+            echo "Triggered by pre-release event; keeping current nix/release.json."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! REL_JSON=$(gh api "repos/${{ github.repository }}/releases/latest" 2>/dev/null) || [ -z "$REL_JSON" ]; then
+            echo "No stable (non-prerelease) GitHub Release found yet; keeping source build active."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          IS_DRAFT=$(echo "$REL_JSON" | jq -r '.draft // false')
+          IS_PRERELEASE=$(echo "$REL_JSON" | jq -r '.prerelease // false')
+          if [ "$IS_DRAFT" = "true" ] || [ "$IS_PRERELEASE" = "true" ]; then
+            echo "Latest GitHub Release is draft/prerelease; keeping current nix/release.json."
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           TAG=$(echo "$REL_JSON" | jq -r '.tag_name // empty')
-          DEB_URL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name | endswith("_amd64.deb") or endswith(".deb")) | .browser_download_url' | head -n1)
+          DEB_URL=$(echo "$REL_JSON" | jq -r '[.assets[]? | select(.name | endswith("_amd64.deb")) | .browser_download_url] | .[0] // empty')
           if [ -z "$TAG" ] || [ -z "$DEB_URL" ] || [ "$DEB_URL" = "null" ]; then
-            echo "Latest release has no amd64 .deb asset yet; keeping current nix/release.json."
+            echo "Latest stable release has no _amd64.deb asset yet; keeping current nix/release.json."
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -49,7 +62,12 @@ jobs:
           fi
 
           TMP_DEB=$(mktemp --suffix=.deb)
-          curl -fSL -o "$TMP_DEB" "$DEB_URL"
+          if ! curl -fsSL -o "$TMP_DEB" "$DEB_URL"; then
+            rm -f "$TMP_DEB"
+            echo "Failed to download _amd64.deb asset from $DEB_URL (upload may still be in progress); skipping."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           SRI_HASH="sha256-$(openssl dgst -sha256 -binary "$TMP_DEB" | openssl base64 -A)"
           rm -f "$TMP_DEB"
 
@@ -91,13 +109,13 @@ jobs:
           git commit -m "nix: update flake and .deb target to v${{ steps.check_release.outputs.version }}"
           git push --force-with-lease origin "$BRANCH"
 
-          cat > "${RUNNER_TEMP}/nix-pr-body.md" <<'EOF_PREFIX'
-Automatic NixOS Flake update for the latest GitHub Release:
-EOF_PREFIX
-          printf -- "- Tag: **%s**\n- DEB URL: %s\n- SRI Hash: \`%s\`\n- Updated \`nix/release.json\` (\`useDeb: true\`) and \`flake.lock\`.\n" \
-            "${{ steps.check_release.outputs.tag }}" \
-            "${{ steps.check_release.outputs.deb_url }}" \
-            "${{ steps.check_release.outputs.deb_hash }}" >> "${RUNNER_TEMP}/nix-pr-body.md"
+          {
+            printf 'Automatic NixOS Flake update for the latest GitHub Release:\n'
+            printf -- '- Tag: **%s**\n- DEB URL: %s\n- SRI Hash: `%s`\n- Updated `nix/release.json` (`useDeb: true`) and `flake.lock`.\n' \
+              "${{ steps.check_release.outputs.tag }}" \
+              "${{ steps.check_release.outputs.deb_url }}" \
+              "${{ steps.check_release.outputs.deb_hash }}"
+          } > "${RUNNER_TEMP}/nix-pr-body.md"
 
           if gh pr view "$BRANCH" >/dev/null 2>&1; then
             gh pr edit "$BRANCH" \
