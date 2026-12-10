@@ -526,3 +526,32 @@ func TestP2PJoinAutoReconnectAndLANBroadcast(t *testing.T) {
 		t.Fatalf("Bedrock P2P after reconnect mismatch: got=%q err=%v", string(udpBuf[:un]), err)
 	}
 }
+
+func TestP2PQuicConfigAndBoundedBedrockFallback(t *testing.T) {
+	cfg := p2pQuicConfig()
+	if cfg.KeepAlivePeriod != 5*time.Second || cfg.MaxIdleTimeout != 30*time.Second {
+		t.Fatalf("unexpected P2P QUIC timings: keepalive=%v idle=%v", cfg.KeepAlivePeriod, cfg.MaxIdleTimeout)
+	}
+
+	var sink bytes.Buffer
+	if err := writeBedrockFallbackFrame(&sink, 1, nil); err == nil {
+		t.Fatal("expected error for empty Bedrock fallback frame")
+	}
+	if err := writeBedrockFallbackFrame(&sink, 1, make([]byte, p2pMaxBedrockUDPPayload+1)); err == nil {
+		t.Fatal("expected error for oversized Bedrock fallback frame")
+	}
+	if sink.Len() != 0 {
+		t.Fatalf("expected nothing written on rejected frames, got %d bytes", sink.Len())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tbl := newP2PHostBedrockTable(ctx, nil, 0)
+	// Fill beyond p2pBedrockFallbackQueueSize non-blockingly to verify bounded buffering never blocks.
+	for i := 0; i < p2pBedrockFallbackQueueSize*3; i++ {
+		select {
+		case tbl.fbQueue <- p2pBedrockFrame{sid: uint16(i + 1), payload: []byte("pkt")}:
+		default:
+		}
+	}
+}

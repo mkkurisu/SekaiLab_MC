@@ -93,8 +93,8 @@ func computeBYOVPSHMAC(secret, prefix string, nonce []byte) []byte {
 func byovpsQuicConfig() *quic.Config {
 	return &quic.Config{
 		EnableDatagrams:            true,
-		KeepAlivePeriod:            8 * time.Second,
-		MaxIdleTimeout:             32 * time.Second,
+		KeepAlivePeriod:            5 * time.Second,
+		MaxIdleTimeout:             30 * time.Second,
 		MaxIncomingStreams:         256,
 		MaxIncomingUniStreams:      32,
 		HandshakeIdleTimeout:       10 * time.Second,
@@ -399,6 +399,7 @@ func handleVPSRelayClient(
 				if err != nil {
 					return
 				}
+				tuneTCPConn(c)
 				go func(playerConn net.Conn) {
 					qs, err := qConn.OpenStreamSync(sessCtx)
 					if err != nil {

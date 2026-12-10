@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -422,5 +423,93 @@ java:
 	}
 	if !strings.Contains(updated, "auth-type: floodgate") {
 		t.Fatalf("expected auth-type: floodgate in Geyser config, got:\n%s", updated)
+	}
+}
+
+func TestSyncGeyserMTU(t *testing.T) {
+	srvDir := t.TempDir()
+	cfgPath := filepath.Join(srvDir, "plugins", "Geyser-Spigot", "config.yml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst := models.ServerInstance{
+		ID:       "srv-geyser-mtu",
+		Engine:   models.EnginePaper,
+		JavaPort: 25565,
+		Path:     srvDir,
+		CrossPlay: models.CrossPlayConfig{
+			Enabled:     true,
+			BedrockPort: 19132,
+			Floodgate:   true,
+		},
+	}
+
+	// 1. Geyser v12 config with unconfigured upstream default mtu: 1400 -> lowered to 1200 in-place.
+	v12Default := `config-version: 12
+bedrock:
+  port: 19132
+  webrtc-port: 19133
+  transport: both
+advanced:
+  bedrock:
+    mtu: 1400
+`
+	if err := os.WriteFile(cfgPath, []byte(v12Default), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncGeyserTransport(inst); err != nil {
+		t.Fatalf("SyncGeyserTransport failed: %v", err)
+	}
+	got, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(got), "    mtu: 1200") {
+		t.Fatalf("expected nested v12 mtu lowered to 1200, got:\n%s", string(got))
+	}
+
+	// 2. Legacy config with commented `# mtu: 1400` -> uncommented as `mtu: 1200`.
+	legacyCommented := `bedrock:
+  port: 19132
+  transport: both
+# mtu: 1400
+`
+	if err := os.WriteFile(cfgPath, []byte(legacyCommented), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncGeyserTransport(inst); err != nil {
+		t.Fatalf("SyncGeyserTransport failed: %v", err)
+	}
+	got, _ = os.ReadFile(cfgPath)
+	if !strings.Contains(string(got), "\nmtu: 1200\n") {
+		t.Fatalf("expected commented mtu uncommented to mtu: 1200, got:\n%s", string(got))
+	}
+
+	// 3. Legacy config missing mtu -> appends top-level mtu: 1200.
+	legacyMissing := `bedrock:
+  port: 19132
+  transport: both
+`
+	if err := os.WriteFile(cfgPath, []byte(legacyMissing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncGeyserTransport(inst); err != nil {
+		t.Fatalf("SyncGeyserTransport failed: %v", err)
+	}
+	got, _ = os.ReadFile(cfgPath)
+	if !strings.Contains(string(got), "\nmtu: 1200\n") {
+		t.Fatalf("expected mtu: 1200 appended to legacy config, got:\n%s", string(got))
+	}
+
+	// 4. User-customized mtu values (1100, 1350) must be preserved untouched.
+	for _, customMTU := range []string{"1100", "1350"} {
+		customCfg := fmt.Sprintf("config-version: 12\nbedrock:\n  port: 19132\nadvanced:\n  bedrock:\n    mtu: %s\n", customMTU)
+		if err := os.WriteFile(cfgPath, []byte(customCfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncGeyserTransport(inst); err != nil {
+			t.Fatalf("SyncGeyserTransport failed: %v", err)
+		}
+		got, _ = os.ReadFile(cfgPath)
+		if !strings.Contains(string(got), "    mtu: "+customMTU) {
+			t.Fatalf("expected custom mtu %s preserved, got:\n%s", customMTU, string(got))
+		}
 	}
 }

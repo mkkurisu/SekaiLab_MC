@@ -229,9 +229,9 @@ func closeP2PSession(sess *p2pSession, peers map[string]*p2pPeerEntry) {
 func p2pQuicConfig() *quic.Config {
 	return &quic.Config{
 		MaxIncomingStreams:             512,
-		MaxIdleTimeout:                 60 * time.Second,
+		MaxIdleTimeout:                 30 * time.Second,
 		HandshakeIdleTimeout:           10 * time.Second,
-		KeepAlivePeriod:                3 * time.Second,
+		KeepAlivePeriod:                5 * time.Second,
 		DisablePathMTUDiscovery:        true,
 		InitialPacketSize:              1200,
 		EnableDatagrams:                true,
@@ -837,6 +837,7 @@ func (pm *P2PManager) StartJoin(opts P2PJoinOptions) (models.P2PState, error) {
 			_ = pm.Stop()
 			return pm.failState("join", normCode, fmt.Errorf("yerel Bedrock portu acilamadi: %w", bindErr))
 		}
+		tuneBedrockUDPConn(uc)
 		localBedUDP = uc
 		_, portStr, _ := net.SplitHostPort(uc.LocalAddr().String())
 		localBedrockPortNum, _ = strconv.Atoi(portStr)
@@ -1478,6 +1479,7 @@ func (pm *P2PManager) joinJavaAcceptLoop(ctx context.Context, seq uint64, sess *
 }
 
 func pipeStreamAndTCP(stream *quic.Stream, localConn net.Conn) {
+	tuneTCPConn(localConn)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -1585,35 +1587,79 @@ func (pm *P2PManager) joinBedrockReceiveLoop(ctx context.Context, qConn *quic.Co
 	}
 }
 
+const (
+	p2pMaxBedrockUDPPayload        = 8192
+	p2pBedrockUDPSockBuf           = 128 * 1024
+	p2pBedrockFallbackQueueSize    = 32
+	p2pBedrockFallbackWriteTimeout = 250 * time.Millisecond
+)
+
+type p2pBedrockFrame struct {
+	qConn   *quic.Conn
+	sid     uint16
+	payload []byte
+}
+
+func tuneBedrockUDPConn(conn *net.UDPConn) {
+	if conn == nil {
+		return
+	}
+	_ = conn.SetReadBuffer(p2pBedrockUDPSockBuf)
+	_ = conn.SetWriteBuffer(p2pBedrockUDPSockBuf)
+}
+
 func (pm *P2PManager) joinBedrockForwardLoop(ctx context.Context, _ uint64, sess *p2pSession, udpLn *net.UDPConn, table *p2pJoinBedrockTable) {
 	var fallbackMu sync.Mutex
 	var fallbackConn *quic.Conn
 	var fallbackStream *quic.Stream
+	fbQueue := make(chan p2pBedrockFrame, p2pBedrockFallbackQueueSize)
 
-	sendViaFallback := func(qConn *quic.Conn, sid uint16, payload []byte) {
+	closeFallback := func(target *quic.Stream) {
 		fallbackMu.Lock()
-		defer fallbackMu.Unlock()
-		if fallbackStream != nil && fallbackConn != qConn {
+		if fallbackStream != nil && (target == nil || fallbackStream == target) {
 			_ = fallbackStream.Close()
 			fallbackStream = nil
 			fallbackConn = nil
 		}
-		if fallbackStream == nil {
+		fallbackMu.Unlock()
+	}
+
+	sendViaFallback := func(frame p2pBedrockFrame) {
+		fallbackMu.Lock()
+		if fallbackStream != nil && fallbackConn != frame.qConn {
+			_ = fallbackStream.Close()
+			fallbackStream = nil
+			fallbackConn = nil
+		}
+		fs := fallbackStream
+		fallbackMu.Unlock()
+
+		if fs == nil {
 			sCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			s, err := qConn.OpenStreamSync(sCtx)
+			s, err := frame.qConn.OpenStreamSync(sCtx)
 			cancel()
 			if err != nil {
 				return
 			}
+			_ = s.SetWriteDeadline(time.Now().Add(p2pBedrockFallbackWriteTimeout))
 			if _, err := s.Write([]byte{p2pStreamBedrockUDP}); err != nil {
 				_ = s.Close()
 				return
 			}
+			_ = s.SetWriteDeadline(time.Time{})
+			fallbackMu.Lock()
+			if fallbackStream != nil {
+				_ = fallbackStream.Close()
+			}
 			fallbackStream = s
-			fallbackConn = qConn
-			go func(fs *quic.Stream) {
+			fallbackConn = frame.qConn
+			fs = s
+			fallbackMu.Unlock()
+
+			go func(stream *quic.Stream) {
+				defer closeFallback(stream)
 				for {
-					rSid, rPayload, rErr := readBedrockFallbackFrame(fs)
+					rSid, rPayload, rErr := readBedrockFallbackFrame(stream)
 					if rErr != nil {
 						return
 					}
@@ -1621,23 +1667,41 @@ func (pm *P2PManager) joinBedrockForwardLoop(ctx context.Context, _ uint64, sess
 						_, _ = udpLn.WriteToUDP(rPayload, addr)
 					}
 				}
-			}(fallbackStream)
+			}(fs)
 		}
-		if err := writeBedrockFallbackFrame(fallbackStream, sid, payload); err != nil {
-			_ = fallbackStream.Close()
-			fallbackStream = nil
-			fallbackConn = nil
+
+		_ = fs.SetWriteDeadline(time.Now().Add(p2pBedrockFallbackWriteTimeout))
+		err := writeBedrockFallbackFrame(fs, frame.sid, frame.payload)
+		_ = fs.SetWriteDeadline(time.Time{})
+		if err != nil {
+			closeFallback(fs)
 		}
 	}
 
+	go func() {
+		defer closeFallback(nil)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case frame := <-fbQueue:
+				sendViaFallback(frame)
+			}
+		}
+	}()
+
 	// Writer: local Bedrock client -> QUIC Datagram on current active QUIC connection
-	buf := make([]byte, 4096)
+	buf := make([]byte, p2pMaxBedrockUDPPayload)
 	for {
 		n, remoteAddr, err := udpLn.ReadFromUDP(buf)
 		if err != nil {
-			return
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// Transient UDP socket errors (e.g. WSAECONNRESET/oversized) must not kill forwarding.
+			continue
 		}
-		if n <= 0 {
+		if n <= 0 || n > p2pMaxBedrockUDPPayload {
 			continue
 		}
 		qConn := sess.getActiveConn()
@@ -1651,7 +1715,13 @@ func (pm *P2PManager) joinBedrockForwardLoop(ctx context.Context, _ uint64, sess
 		if err := qConn.SendDatagram(dgram); err != nil {
 			var tooLarge *quic.DatagramTooLargeError
 			if errors.As(err, &tooLarge) {
-				sendViaFallback(qConn, sid, buf[:n])
+				payload := make([]byte, n)
+				copy(payload, buf[:n])
+				select {
+				case fbQueue <- p2pBedrockFrame{qConn: qConn, sid: sid, payload: payload}:
+				default:
+					// Bounded queue full: drop packet to avoid latency buildup on lossy links.
+				}
 			} else if ctx.Err() != nil {
 				return
 			}
@@ -1669,15 +1739,46 @@ type p2pHostBedrockTable struct {
 	lastSeen map[uint16]time.Time
 	fbMu     sync.Mutex
 	fbStream *quic.Stream
+	fbQueue  chan p2pBedrockFrame
 }
 
 func newP2PHostBedrockTable(ctx context.Context, qConn *quic.Conn, targetPort int) *p2pHostBedrockTable {
-	return &p2pHostBedrockTable{
+	t := &p2pHostBedrockTable{
 		ctx:        ctx,
 		qConn:      qConn,
 		targetPort: targetPort,
 		sessions:   make(map[uint16]*net.UDPConn),
 		lastSeen:   make(map[uint16]time.Time),
+		fbQueue:    make(chan p2pBedrockFrame, p2pBedrockFallbackQueueSize),
+	}
+	go t.runFallbackWriter()
+	return t
+}
+
+func (t *p2pHostBedrockTable) runFallbackWriter() {
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		case frame := <-t.fbQueue:
+			t.fbMu.Lock()
+			fs := t.fbStream
+			t.fbMu.Unlock()
+			if fs == nil {
+				continue
+			}
+			_ = fs.SetWriteDeadline(time.Now().Add(p2pBedrockFallbackWriteTimeout))
+			err := writeBedrockFallbackFrame(fs, frame.sid, frame.payload)
+			_ = fs.SetWriteDeadline(time.Time{})
+			if err != nil {
+				t.fbMu.Lock()
+				if t.fbStream == fs {
+					_ = fs.Close()
+					t.fbStream = nil
+				}
+				t.fbMu.Unlock()
+			}
+		}
 	}
 }
 
@@ -1697,6 +1798,9 @@ func (t *p2pHostBedrockTable) CloseAll() {
 }
 
 func (t *p2pHostBedrockTable) forwardToServer(sid uint16, payload []byte) {
+	if len(payload) == 0 || len(payload) > p2pMaxBedrockUDPPayload {
+		return
+	}
 	t.mu.Lock()
 	conn, exists := t.sessions[sid]
 	if exists {
@@ -1725,6 +1829,7 @@ func (t *p2pHostBedrockTable) forwardToServer(sid uint16, payload []byte) {
 		t.mu.Unlock()
 		return
 	}
+	tuneBedrockUDPConn(newConn)
 	t.sessions[sid] = newConn
 	t.lastSeen[sid] = time.Now()
 	t.mu.Unlock()
@@ -1744,14 +1849,14 @@ func (t *p2pHostBedrockTable) readServerReplies(sid uint16, conn *net.UDPConn) {
 		t.mu.Unlock()
 	}()
 
-	buf := make([]byte, 4096)
+	buf := make([]byte, p2pMaxBedrockUDPPayload)
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(95 * time.Second))
 		n, err := conn.Read(buf)
 		if err != nil {
 			return
 		}
-		if n <= 0 {
+		if n <= 0 || n > p2pMaxBedrockUDPPayload {
 			continue
 		}
 		t.mu.Lock()
@@ -1764,15 +1869,13 @@ func (t *p2pHostBedrockTable) readServerReplies(sid uint16, conn *net.UDPConn) {
 		if err := t.qConn.SendDatagram(dgram); err != nil {
 			var tooLarge *quic.DatagramTooLargeError
 			if errors.As(err, &tooLarge) {
-				t.fbMu.Lock()
-				fs := t.fbStream
-				if fs != nil {
-					if wErr := writeBedrockFallbackFrame(fs, sid, buf[:n]); wErr != nil {
-						_ = fs.Close()
-						t.fbStream = nil
-					}
+				payload := make([]byte, n)
+				copy(payload, buf[:n])
+				select {
+				case t.fbQueue <- p2pBedrockFrame{sid: sid, payload: payload}:
+				default:
+					// Bounded queue full: drop packet to keep latency bounded.
 				}
-				t.fbMu.Unlock()
 			} else if t.ctx.Err() != nil {
 				return
 			}
@@ -1802,7 +1905,14 @@ func (t *p2pHostBedrockTable) serveFallbackStream(ctx context.Context, stream *q
 	t.fbStream = stream
 	t.fbMu.Unlock()
 
-	defer stream.Close()
+	defer func() {
+		_ = stream.Close()
+		t.fbMu.Lock()
+		if t.fbStream == stream {
+			t.fbStream = nil
+		}
+		t.fbMu.Unlock()
+	}()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -1816,6 +1926,9 @@ func (t *p2pHostBedrockTable) serveFallbackStream(ctx context.Context, stream *q
 }
 
 func writeBedrockFallbackFrame(w io.Writer, sid uint16, payload []byte) error {
+	if len(payload) == 0 || len(payload) > p2pMaxBedrockUDPPayload {
+		return fmt.Errorf("invalid udp frame len: %d", len(payload))
+	}
 	hdr := make([]byte, 4+len(payload))
 	binary.BigEndian.PutUint16(hdr[0:2], sid)
 	binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,16 +16,19 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mkkurisu/sekailab-mc/internal/models"
 )
 
 var (
-	catalogClient   = &http.Client{Timeout: 45 * time.Second}
-	downloadClient  = &http.Client{Timeout: 10 * time.Minute}
-	geyserAPIBase   = "https://download.geysermc.org"
-	modrinthAPIBase = "https://api.modrinth.com"
+	catalogClient             = &http.Client{Timeout: 45 * time.Second}
+	downloadClient            = &http.Client{Timeout: 10 * time.Minute}
+	geyserAPIBase             = "https://download.geysermc.org"
+	modrinthAPIBase           = "https://api.modrinth.com"
+	preStartOverallTimeout    = 6 * time.Second
+	preStartPerRequestTimeout = 4 * time.Second
 )
 
 const managedManifestFile = ".sekailab-managed.json"
@@ -597,15 +601,25 @@ func removeStaleManagedJars(destDir, keepFilename, prevFilename string, prefixes
 	}
 }
 
-func syncGeyserMCProject(ctx context.Context, project, platform, destDir string, prefixes []string, manifest *ManagedPackageManifest, force bool) (updated bool, verLabel string, err error) {
+func withReqTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func syncGeyserMCProject(ctx context.Context, project, platform, destDir string, prefixes []string, prev ManagedPackageEntry, hasPrev, force bool, reqTimeout time.Duration) (entry *ManagedPackageEntry, updated bool, verLabel string, err error) {
 	base := strings.TrimRight(geyserAPIBase, "/")
 	metaURL := fmt.Sprintf("%s/v2/projects/%s/versions/latest/builds/latest", base, url.PathEscape(project))
 	var meta struct {
 		Build   int    `json:"build"`
 		Version string `json:"version"`
 	}
-	if err := getJSON(ctx, metaURL, &meta); err != nil {
-		return false, "", err
+	reqCtx, cancel := withReqTimeout(ctx, reqTimeout)
+	err = getJSON(reqCtx, metaURL, &meta)
+	cancel()
+	if err != nil {
+		return nil, false, "", err
 	}
 	verKey := fmt.Sprintf("%s#%d", strings.TrimSpace(meta.Version), meta.Build)
 	if verKey == "#" || meta.Build <= 0 {
@@ -617,31 +631,29 @@ func syncGeyserMCProject(ctx context.Context, project, platform, destDir string,
 		targetName = fmt.Sprintf("floodgate-%s.jar", platform)
 	}
 	destPath := filepath.Join(destDir, targetName)
-	prev, hasPrev := manifest.Packages[project]
 	if !force && hasPrev && prev.Version == verKey {
 		if prev.Filename != "" {
 			if _, statErr := os.Stat(filepath.Join(destDir, prev.Filename)); statErr == nil {
-				return false, verKey, nil
+				return nil, false, verKey, nil
 			}
 		}
 		if _, statErr := os.Stat(destPath); statErr == nil {
-			return false, verKey, nil
+			return nil, false, verKey, nil
 		}
 	}
 
 	dlURL := fmt.Sprintf("%s/v2/projects/%s/versions/latest/builds/latest/downloads/%s", base, url.PathEscape(project), url.PathEscape(platform))
 	if err := downloadToFile(ctx, dlURL, destPath); err != nil {
-		return false, verKey, err
+		return nil, false, verKey, err
 	}
 	removeStaleManagedJars(destDir, targetName, prev.Filename, prefixes)
-	manifest.Packages[project] = ManagedPackageEntry{
+	return &ManagedPackageEntry{
 		ID:        project,
 		Source:    "geysermc",
 		Version:   verKey,
 		Filename:  targetName,
 		UpdatedAt: time.Now().UTC(),
-	}
-	return true, verKey, nil
+	}, true, verKey, nil
 }
 
 func resolveModrinthLatestFile(ctx context.Context, slug, loader, mcVersion string) (versionID, verLabel, filename, dlURL string, err error) {
@@ -681,34 +693,45 @@ func resolveModrinthLatestFile(ctx context.Context, slug, loader, mcVersion stri
 	return "", "", "", "", fmt.Errorf("Modrinth %s icin indirilebilir jar dosyasi bulunamadi", slug)
 }
 
-func syncModrinthPackage(ctx context.Context, pkgID, slug, loader, mcVersion, destDir string, prefixes []string, manifest *ManagedPackageManifest, force bool) (updated bool, verLabel string, err error) {
-	verID, verLabel, filename, dlURL, err := resolveModrinthLatestFile(ctx, slug, loader, mcVersion)
+func syncModrinthPackage(ctx context.Context, pkgID, slug, loader, mcVersion, destDir string, prefixes []string, prev ManagedPackageEntry, hasPrev, force bool, reqTimeout time.Duration) (entry *ManagedPackageEntry, updated bool, verLabel string, err error) {
+	reqCtx, cancel := withReqTimeout(ctx, reqTimeout)
+	verID, verLabel, filename, dlURL, err := resolveModrinthLatestFile(reqCtx, slug, loader, mcVersion)
+	cancel()
 	if err != nil {
-		return false, "", err
+		return nil, false, "", err
 	}
 	destPath := filepath.Join(destDir, filename)
-	prev, hasPrev := manifest.Packages[pkgID]
 	if !force && hasPrev && prev.Version == verID && prev.Filename != "" {
 		if _, statErr := os.Stat(filepath.Join(destDir, prev.Filename)); statErr == nil {
-			return false, verLabel, nil
+			return nil, false, verLabel, nil
 		}
 	}
 
 	if err := downloadToFile(ctx, dlURL, destPath); err != nil {
-		return false, verLabel, err
+		return nil, false, verLabel, err
 	}
 	removeStaleManagedJars(destDir, filename, prev.Filename, prefixes)
-	manifest.Packages[pkgID] = ManagedPackageEntry{
+	return &ManagedPackageEntry{
 		ID:        pkgID,
 		Source:    "modrinth",
 		Version:   verID,
 		Filename:  filename,
 		UpdatedAt: time.Now().UTC(),
-	}
-	return true, verLabel, nil
+	}, true, verLabel, nil
+}
+
+type managedCheckResult struct {
+	pkgID    string
+	label    string
+	critical bool
+	entry    *ManagedPackageEntry
+	updated  bool
+	verLabel string
+	err      error
 }
 
 // RefreshManagedPackages checks and updates Cross-Play / Fabric API / SkinsRestorer plugins & mods to their latest compatible versions.
+// When force is false (pre-start auto-check), checks run concurrently under a tight per-request and overall deadline so poor/offline networks never stall startup.
 func RefreshManagedPackages(ctx context.Context, inst models.ServerInstance, force bool, progress func(string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
@@ -760,105 +783,177 @@ func RefreshManagedPackages(ctx context.Context, inst models.ServerInstance, for
 		return 0, err
 	}
 
+	var reqTimeout time.Duration
+	if !force {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, preStartOverallTimeout)
+		defer cancel()
+		reqTimeout = preStartPerRequestTimeout
+	}
+
+	if manifest.Packages == nil {
+		manifest.Packages = make(map[string]ManagedPackageEntry)
+	}
+	prevPackages := make(map[string]ManagedPackageEntry, len(manifest.Packages))
+	for k, v := range manifest.Packages {
+		prevPackages[k] = v
+	}
+
 	mcVer := effectiveCrossPlayMCVersion(inst.Engine, inst.MCVersion)
-	updatedCount := 0
-	var criticalErr error
 
+	type checkTask struct {
+		pkgID    string
+		label    string
+		critical bool
+		run      func(prev ManagedPackageEntry, hasPrev bool) (*ManagedPackageEntry, bool, string, error)
+	}
+
+	var tasks []checkTask
 	if needGeyser {
-		progress(Tr("GeyserMC en güncel sürümü denetleniyor...", "Checking latest GeyserMC release..."))
-		var (
-			upd bool
-			ver string
-			err error
-		)
-		if inst.Engine == models.EnginePaper || inst.Engine == models.EnginePurpur {
-			upd, ver, err = syncGeyserMCProject(ctx, "geyser", "spigot", destDir, []string{"geyser-"}, &manifest, force)
-			if err != nil {
-				upd, ver, err = syncModrinthPackage(ctx, "geyser", "geyser", "paper", mcVer, destDir, []string{"geyser-"}, &manifest, force)
-				if err != nil {
-					upd, ver, err = syncModrinthPackage(ctx, "geyser", "geyser", "paper", "", destDir, []string{"geyser-"}, &manifest, force)
+		tasks = append(tasks, checkTask{
+			pkgID:    "geyser",
+			label:    "GeyserMC",
+			critical: true,
+			run: func(prev ManagedPackageEntry, hasPrev bool) (*ManagedPackageEntry, bool, string, error) {
+				if inst.Engine == models.EnginePaper || inst.Engine == models.EnginePurpur {
+					entry, upd, ver, err := syncGeyserMCProject(ctx, "geyser", "spigot", destDir, []string{"geyser-"}, prev, hasPrev, force, reqTimeout)
+					if err != nil && ctx.Err() == nil {
+						entry, upd, ver, err = syncModrinthPackage(ctx, "geyser", "geyser", "paper", mcVer, destDir, []string{"geyser-"}, prev, hasPrev, force, reqTimeout)
+						if err != nil && ctx.Err() == nil {
+							entry, upd, ver, err = syncModrinthPackage(ctx, "geyser", "geyser", "paper", "", destDir, []string{"geyser-"}, prev, hasPrev, force, reqTimeout)
+						}
+					}
+					return entry, upd, ver, err
 				}
-			}
-		} else {
-			upd, ver, err = syncModrinthPackage(ctx, "geyser", "geyser", platform, mcVer, destDir, []string{"geyser-"}, &manifest, force)
-			if err != nil {
-				upd, ver, err = syncModrinthPackage(ctx, "geyser", "geyser", platform, "", destDir, []string{"geyser-"}, &manifest, force)
-				if err != nil {
-					upd, ver, err = syncGeyserMCProject(ctx, "geyser", platform, destDir, []string{"geyser-"}, &manifest, force)
+				entry, upd, ver, err := syncModrinthPackage(ctx, "geyser", "geyser", platform, mcVer, destDir, []string{"geyser-"}, prev, hasPrev, force, reqTimeout)
+				if err != nil && ctx.Err() == nil {
+					entry, upd, ver, err = syncModrinthPackage(ctx, "geyser", "geyser", platform, "", destDir, []string{"geyser-"}, prev, hasPrev, force, reqTimeout)
+					if err != nil && ctx.Err() == nil {
+						entry, upd, ver, err = syncGeyserMCProject(ctx, "geyser", platform, destDir, []string{"geyser-"}, prev, hasPrev, force, reqTimeout)
+					}
 				}
-			}
-		}
-		if err != nil {
-			criticalErr = err
-		} else if upd {
-			updatedCount++
-			progress(Tr(fmt.Sprintf("GeyserMC güncellendi (%s)", ver), fmt.Sprintf("GeyserMC updated (%s)", ver)))
-		}
+				return entry, upd, ver, err
+			},
+		})
 	}
-
 	if needFloodgate {
-		progress(Tr("Floodgate en güncel sürümü denetleniyor...", "Checking latest Floodgate release..."))
-		var (
-			upd bool
-			ver string
-			err error
-		)
-		if inst.Engine == models.EnginePaper || inst.Engine == models.EnginePurpur {
-			upd, ver, err = syncGeyserMCProject(ctx, "floodgate", "spigot", destDir, []string{"floodgate-"}, &manifest, force)
-		} else {
-			upd, ver, err = syncModrinthPackage(ctx, "floodgate", "floodgate", platform, mcVer, destDir, []string{"floodgate-"}, &manifest, force)
-			if err != nil {
-				upd, ver, err = syncModrinthPackage(ctx, "floodgate", "floodgate", platform, "", destDir, []string{"floodgate-"}, &manifest, force)
-			}
-		}
-		if err != nil {
-			progress(Tr(fmt.Sprintf("Uyarı: Floodgate denetlenemedi (%v).", err), fmt.Sprintf("Warning: Floodgate check failed (%v).", err)))
-		} else if upd {
-			updatedCount++
-			progress(Tr(fmt.Sprintf("Floodgate güncellendi (%s)", ver), fmt.Sprintf("Floodgate updated (%s)", ver)))
-		}
+		tasks = append(tasks, checkTask{
+			pkgID: "floodgate",
+			label: "Floodgate",
+			run: func(prev ManagedPackageEntry, hasPrev bool) (*ManagedPackageEntry, bool, string, error) {
+				if inst.Engine == models.EnginePaper || inst.Engine == models.EnginePurpur {
+					return syncGeyserMCProject(ctx, "floodgate", "spigot", destDir, []string{"floodgate-"}, prev, hasPrev, force, reqTimeout)
+				}
+				entry, upd, ver, err := syncModrinthPackage(ctx, "floodgate", "floodgate", platform, mcVer, destDir, []string{"floodgate-"}, prev, hasPrev, force, reqTimeout)
+				if err != nil && ctx.Err() == nil {
+					entry, upd, ver, err = syncModrinthPackage(ctx, "floodgate", "floodgate", platform, "", destDir, []string{"floodgate-"}, prev, hasPrev, force, reqTimeout)
+				}
+				return entry, upd, ver, err
+			},
+		})
 	}
-
 	if needFabricAPI {
-		progress(Tr(fmt.Sprintf("Fabric API (%s) en güncel sürümü denetleniyor...", firstNonEmpty(mcVer, inst.MCVersion)), fmt.Sprintf("Checking latest Fabric API (%s)...", firstNonEmpty(mcVer, inst.MCVersion))))
-		upd, ver, err := syncModrinthPackage(ctx, "fabric-api", "fabric-api", "fabric", mcVer, destDir, []string{"fabric-api-", "fabric_api-"}, &manifest, force)
-		if err != nil {
-			progress(Tr(fmt.Sprintf("Uyarı: Fabric API güncellenemedi (%v).", err), fmt.Sprintf("Warning: Fabric API update failed (%v).", err)))
-		} else if upd {
-			updatedCount++
-			progress(Tr(fmt.Sprintf("Fabric API güncellendi (%s)", ver), fmt.Sprintf("Fabric API updated (%s)", ver)))
-		}
+		tasks = append(tasks, checkTask{
+			pkgID: "fabric-api",
+			label: "Fabric API",
+			run: func(prev ManagedPackageEntry, hasPrev bool) (*ManagedPackageEntry, bool, string, error) {
+				return syncModrinthPackage(ctx, "fabric-api", "fabric-api", "fabric", mcVer, destDir, []string{"fabric-api-", "fabric_api-"}, prev, hasPrev, force, reqTimeout)
+			},
+		})
 	}
-
 	if needVia {
-		progress(Tr("ViaVersion en güncel sürümü denetleniyor...", "Checking latest ViaVersion release..."))
-		upd, ver, err := syncModrinthPackage(ctx, "viaversion", "viaversion", "paper", "", destDir, []string{"viaversion-"}, &manifest, force)
-		if err == nil && upd {
-			updatedCount++
-			progress(Tr(fmt.Sprintf("ViaVersion güncellendi (%s)", ver), fmt.Sprintf("ViaVersion updated (%s)", ver)))
-		}
+		tasks = append(tasks, checkTask{
+			pkgID: "viaversion",
+			label: "ViaVersion",
+			run: func(prev ManagedPackageEntry, hasPrev bool) (*ManagedPackageEntry, bool, string, error) {
+				return syncModrinthPackage(ctx, "viaversion", "viaversion", "paper", "", destDir, []string{"viaversion-"}, prev, hasPrev, force, reqTimeout)
+			},
+		})
 	}
-
 	if needSkins {
-		progress(Tr("SkinsRestorer en güncel sürümü denetleniyor...", "Checking latest SkinsRestorer release..."))
 		srLoader := "paper"
 		srMCVer := ""
 		if inst.Engine == models.EngineFabric || inst.Engine == models.EngineNeoForge {
 			srLoader = platform
 			srMCVer = mcVer
 		}
-		upd, ver, err := syncModrinthPackage(ctx, "skinsrestorer", "skinsrestorer", srLoader, srMCVer, destDir, []string{"skinsrestorer"}, &manifest, force)
-		if err != nil {
-			progress(Tr(fmt.Sprintf("Uyarı: SkinsRestorer denetlenemedi (%v).", err), fmt.Sprintf("Warning: SkinsRestorer check failed (%v).", err)))
-		} else if upd {
+		tasks = append(tasks, checkTask{
+			pkgID: "skinsrestorer",
+			label: "SkinsRestorer",
+			run: func(prev ManagedPackageEntry, hasPrev bool) (*ManagedPackageEntry, bool, string, error) {
+				return syncModrinthPackage(ctx, "skinsrestorer", "skinsrestorer", srLoader, srMCVer, destDir, []string{"skinsrestorer"}, prev, hasPrev, force, reqTimeout)
+			},
+		})
+	}
+
+	progress(Tr("Eklenti ve mod güncellemeleri denetleniyor...", "Checking plugin and mod updates..."))
+
+	results := make([]managedCheckResult, len(tasks))
+	var wg sync.WaitGroup
+	for i, task := range tasks {
+		wg.Add(1)
+		go func(idx int, t checkTask) {
+			defer wg.Done()
+			prev, hasPrev := prevPackages[t.pkgID]
+			entry, upd, ver, err := t.run(prev, hasPrev)
+			results[idx] = managedCheckResult{
+				pkgID:    t.pkgID,
+				label:    t.label,
+				critical: t.critical,
+				entry:    entry,
+				updated:  upd,
+				verLabel: ver,
+				err:      err,
+			}
+		}(i, task)
+	}
+	wg.Wait()
+
+	updatedCount := 0
+	successCount := 0
+	var criticalErr error
+	var firstErr error
+	for _, res := range results {
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			if res.critical {
+				criticalErr = res.err
+			} else if force || !errors.Is(res.err, context.DeadlineExceeded) {
+				progress(Tr(
+					fmt.Sprintf("Uyarı: %s denetlenemedi (%v).", res.label, res.err),
+					fmt.Sprintf("Warning: %s check failed (%v).", res.label, res.err),
+				))
+			}
+			continue
+		}
+		successCount++
+		if res.entry != nil {
+			manifest.Packages[res.pkgID] = *res.entry
+		}
+		if res.updated {
 			updatedCount++
-			progress(Tr(fmt.Sprintf("SkinsRestorer güncellendi (%s)", ver), fmt.Sprintf("SkinsRestorer updated (%s)", ver)))
+			progress(Tr(
+				fmt.Sprintf("%s güncellendi (%s)", res.label, res.verLabel),
+				fmt.Sprintf("%s updated (%s)", res.label, res.verLabel),
+			))
 		}
 	}
 
-	manifest.LastCheckedAt = time.Now().UTC()
-	saveManagedManifest(inst.Path, manifest)
-	return updatedCount, criticalErr
+	if successCount > 0 {
+		manifest.LastCheckedAt = time.Now().UTC()
+	}
+	if successCount > 0 || updatedCount > 0 {
+		saveManagedManifest(inst.Path, manifest)
+	}
+	if criticalErr != nil {
+		return updatedCount, criticalErr
+	}
+	if successCount == 0 && firstErr != nil {
+		return updatedCount, firstErr
+	}
+	return updatedCount, nil
 }
 
 // InstallSkinsRestorerForInstance installs or updates SkinsRestorer for Paper, Purpur, Fabric, or NeoForge servers.
@@ -884,18 +979,28 @@ func InstallSkinsRestorerForInstance(ctx context.Context, inst models.ServerInst
 		return "", err
 	}
 	manifest := loadManagedManifest(inst.Path)
+	if manifest.Packages == nil {
+		manifest.Packages = make(map[string]ManagedPackageEntry)
+	}
 	mcVer := ""
 	if inst.Engine == models.EngineFabric || inst.Engine == models.EngineNeoForge {
 		mcVer = effectiveCrossPlayMCVersion(inst.Engine, inst.MCVersion)
 		if inst.Engine == models.EngineFabric && !hasFabricAPIDependencyJar(destDir) {
 			progress(Tr("Fabric API bağımlılığı kuruluyor...", "Installing Fabric API dependency..."))
-			_, _, _ = syncModrinthPackage(ctx, "fabric-api", "fabric-api", "fabric", mcVer, destDir, []string{"fabric-api-", "fabric_api-"}, &manifest, true)
+			prevFabric, hasPrevFabric := manifest.Packages["fabric-api"]
+			if entry, upd, _, fErr := syncModrinthPackage(ctx, "fabric-api", "fabric-api", "fabric", mcVer, destDir, []string{"fabric-api-", "fabric_api-"}, prevFabric, hasPrevFabric, true, 0); fErr == nil && upd && entry != nil {
+				manifest.Packages["fabric-api"] = *entry
+			}
 		}
 	}
 	progress(Tr("SkinsRestorer en güncel sürümü kuruluyor...", "Installing latest SkinsRestorer..."))
-	_, verLabel, err := syncModrinthPackage(ctx, "skinsrestorer", "skinsrestorer", platform, mcVer, destDir, []string{"skinsrestorer"}, &manifest, true)
+	prevSR, hasPrevSR := manifest.Packages["skinsrestorer"]
+	entry, _, verLabel, err := syncModrinthPackage(ctx, "skinsrestorer", "skinsrestorer", platform, mcVer, destDir, []string{"skinsrestorer"}, prevSR, hasPrevSR, true, 0)
 	if err != nil {
 		return "", err
+	}
+	if entry != nil {
+		manifest.Packages["skinsrestorer"] = *entry
 	}
 	saveManagedManifest(inst.Path, manifest)
 	_ = SyncCustomSkins(inst)
@@ -951,6 +1056,7 @@ remote:
   auth-type: %s
 floodgate-key-file: key.pem
 enable-custom-content: true
+mtu: 1200
 `, bedrockPort, webrtcPort, inst.Name, inst.JavaPort, authType)
 			_ = os.WriteFile(cfgPath, []byte(yml), 0o644)
 		}

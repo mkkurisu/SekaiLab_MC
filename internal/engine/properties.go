@@ -123,9 +123,13 @@ func DefaultBedrockProperties() map[string]string {
 	}
 }
 
+const defaultGeyserMTU = 1200
+
 var (
 	geyserAuthTypeRe          = regexp.MustCompile(`(?m)^(\s*auth-type:\s*).*$`)
 	geyserConfigVerRe         = regexp.MustCompile(`(?m)^\s*config-version:\s*(\d+)`)
+	geyserMTURe               = regexp.MustCompile(`(?m)^([ \t]*mtu:\s*)(\d+)(\s*(?:#.*)?)$`)
+	geyserCommentedMTURe      = regexp.MustCompile(`(?m)^([ \t]*)#[ \t]*(mtu:\s*)(\d+)(\s*(?:#.*)?)$`)
 	forceSkinTrustedRe        = regexp.MustCompile(`(?m)^(\s*force-skin-trusted:\s*).*$`)
 	geyserThirdPartyCapesRe   = regexp.MustCompile(`(?m)^(\s*allow-third-party-capes:\s*).*$`)
 	geyserThirdPartyEarsRe    = regexp.MustCompile(`(?m)^(\s*allow-third-party-ears:\s*).*$`)
@@ -307,8 +311,47 @@ func SyncCustomSkins(inst models.ServerInstance) error {
 	return nil
 }
 
+// syncGeyserMTU sets a tunnel-friendly RakNet MTU (1200) on Geyser configs to prevent UDP
+// fragmentation over QUIC/TURN/Relay tunnels:
+//   - Existing active `mtu: <N>` is lowered to 1200 only if still at an unconfigured upstream
+//     default (1400 or 1492); any user-customized MTU is preserved untouched.
+//   - Commented upstream default `# mtu: 1400` / `# mtu: 1492` is uncommented as `mtu: 1200`.
+//   - Legacy configs (without `config-version:`) missing `mtu` get top-level `mtu: 1200`.
+func syncGeyserMTU(content string) string {
+	mtuStr := strconv.Itoa(defaultGeyserMTU)
+	if geyserMTURe.MatchString(content) {
+		return geyserMTURe.ReplaceAllStringFunc(content, func(line string) string {
+			m := geyserMTURe.FindStringSubmatch(line)
+			if len(m) < 4 {
+				return line
+			}
+			if val, err := strconv.Atoi(m[2]); err == nil && (val == 1400 || val == 1492) {
+				return m[1] + mtuStr + m[3]
+			}
+			return line
+		})
+	}
+	if geyserCommentedMTURe.MatchString(content) {
+		return geyserCommentedMTURe.ReplaceAllStringFunc(content, func(line string) string {
+			m := geyserCommentedMTURe.FindStringSubmatch(line)
+			if len(m) < 5 {
+				return line
+			}
+			if val, err := strconv.Atoi(m[3]); err == nil && (val == 1400 || val == 1492) {
+				return m[1] + m[2] + mtuStr + m[4]
+			}
+			return line
+		})
+	}
+	if !geyserConfigVerRe.MatchString(content) {
+		return upsertYAMLKeyValue(content, "mtu", mtuStr, geyserMTURe)
+	}
+	return content
+}
+
 // SyncGeyserTransport ensures Geyser 2.10+ configs enable both NetherNet and RakNet
-// (needed for LAN/Android/legacy Bedrock clients) and assign a non-colliding WebRTC UDP port.
+// (needed for LAN/Android/legacy Bedrock clients), assign a non-colliding WebRTC UDP port,
+// and apply a tunnel-friendly default MTU (1200) when still at an unconfigured upstream default.
 func SyncGeyserTransport(inst models.ServerInstance) error {
 	if inst.Path == "" || !inst.CrossPlay.Enabled ||
 		inst.Engine == models.EngineBDS ||
@@ -330,6 +373,7 @@ func SyncGeyserTransport(inst models.ServerInstance) error {
 		updated := string(raw)
 		updated = setYAMLSubKey(updated, "bedrock", "transport", "both")
 		updated = setYAMLSubKey(updated, "bedrock", "webrtc-port", webrtcPort)
+		updated = syncGeyserMTU(updated)
 		if updated != string(raw) {
 			_ = writeFileAtomicText(cfgPath, updated)
 		}

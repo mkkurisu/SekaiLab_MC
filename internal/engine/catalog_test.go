@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mkkurisu/sekailab-mc/internal/models"
 )
@@ -157,5 +158,115 @@ func TestRefreshManagedPackagesAutoUpdatesAndRemovesDuplicates(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(pluginsDir, "ViaVersion-5.2.0.jar")); statErr != nil {
 		t.Fatalf("expected new ViaVersion-5.2.0.jar to exist: %v", statErr)
+	}
+}
+
+func TestRefreshManagedPackagesConcurrentAndFastTimeoutOnSlowNetwork(t *testing.T) {
+	prevPerReq, prevOverall := preStartPerRequestTimeout, preStartOverallTimeout
+	preStartPerRequestTimeout = 150 * time.Millisecond
+	preStartOverallTimeout = 350 * time.Millisecond
+	t.Cleanup(func() {
+		preStartPerRequestTimeout = prevPerReq
+		preStartOverallTimeout = prevOverall
+	})
+
+	srvDir := t.TempDir()
+	pluginsDir := filepath.Join(srvDir, "plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingJars := map[string]string{
+		"Geyser-spigot.jar":    "local-geyser",
+		"floodgate-spigot.jar": "local-floodgate",
+		"ViaVersion-5.1.0.jar": "local-via",
+		"SkinsRestorer.jar":    "local-sr",
+	}
+	for name, content := range existingJars {
+		if err := os.WriteFile(filepath.Join(pluginsDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveManagedManifest(srvDir, ManagedPackageManifest{
+		LastCheckedAt: time.Now().UTC().Add(-24 * time.Hour),
+		Packages: map[string]ManagedPackageEntry{
+			"geyser":        {ID: "geyser", Version: "2.7.0#1050", Filename: "Geyser-spigot.jar"},
+			"floodgate":     {ID: "floodgate", Version: "2.2.4#116", Filename: "floodgate-spigot.jar"},
+			"viaversion":    {ID: "viaversion", Version: "via-5.1.0", Filename: "ViaVersion-5.1.0.jar"},
+			"skinsrestorer": {ID: "skinsrestorer", Version: "sr-15.1", Filename: "SkinsRestorer.jar"},
+		},
+	})
+
+	var stallAll atomic.Bool
+	stallAll.Store(true)
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if stallAll.Load() {
+			<-r.Context().Done()
+			return
+		}
+		switch r.URL.Path {
+		case "/v2/projects/geyser/versions/latest/builds/latest":
+			_, _ = w.Write([]byte(`{"version":"2.7.0","build":1050}`))
+		case "/v2/projects/floodgate/versions/latest/builds/latest":
+			_, _ = w.Write([]byte(`{"version":"2.2.4","build":116}`))
+		default:
+			// ViaVersion and SkinsRestorer stall while Geyser & Floodgate succeed fast.
+			<-r.Context().Done()
+		}
+	}))
+	defer mockSrv.Close()
+
+	prevGeyser, prevModrinth := geyserAPIBase, modrinthAPIBase
+	geyserAPIBase, modrinthAPIBase = mockSrv.URL, mockSrv.URL
+	t.Cleanup(func() {
+		geyserAPIBase = prevGeyser
+		modrinthAPIBase = prevModrinth
+	})
+
+	allow := true
+	inst := models.ServerInstance{
+		ID:               "srv-slow-net",
+		Name:             "SlowNetTest",
+		Engine:           models.EnginePaper,
+		MCVersion:        "1.21.4",
+		Path:             srvDir,
+		AllowCustomSkins: &allow,
+		CrossPlay: models.CrossPlayConfig{
+			Enabled:    true,
+			Floodgate:  true,
+			ViaVersion: true,
+		},
+	}
+
+	// 1. All endpoints stalled: must return promptly within bounded overall deadline and preserve local JARs.
+	start := time.Now()
+	upd, err := RefreshManagedPackages(context.Background(), inst, false, nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected timeout error when all update endpoints stall")
+	}
+	if upd != 0 {
+		t.Fatalf("expected 0 updates on stalled network, got %d", upd)
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("pre-start update check took too long on stalled network: %v", elapsed)
+	}
+	for name, wantContent := range existingJars {
+		got, rErr := os.ReadFile(filepath.Join(pluginsDir, name))
+		if rErr != nil || string(got) != wantContent {
+			t.Fatalf("expected local JAR %s preserved (%q), got %q err=%v", name, wantContent, string(got), rErr)
+		}
+	}
+
+	// 2. Partial slowness (Geyser/Floodgate up, Modrinth stalled): completes under overall deadline without failing.
+	stallAll.Store(false)
+	start = time.Now()
+	_, err = RefreshManagedPackages(context.Background(), inst, false, nil)
+	elapsed = time.Since(start)
+	if err != nil {
+		t.Fatalf("expected nil error when Geyser succeeds and optional checks time out, got: %v", err)
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("partial slowness check exceeded bounded deadline: %v", elapsed)
 	}
 }

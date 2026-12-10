@@ -268,11 +268,39 @@ func isBedrockOnlyEngine(eng models.EngineType) bool {
 	return eng == models.EngineBDS || eng == models.EnginePowerNukkitX
 }
 
+func usesGeyserCrossPlay(inst models.ServerInstance) bool {
+	return inst.CrossPlay.Enabled &&
+		!isBedrockOnlyEngine(inst.Engine) &&
+		inst.Engine != models.EngineVanilla
+}
+
 func effectiveBedrockPort(inst models.ServerInstance) int {
 	if inst.CrossPlay.Enabled && inst.CrossPlay.BedrockPort > 0 {
 		return inst.CrossPlay.BedrockPort
 	}
 	return inst.BedrockPort
+}
+
+func instanceUDPPorts(inst models.ServerInstance) []int {
+	if isBedrockOnlyEngine(inst.Engine) {
+		if bp := effectiveBedrockPort(inst); bp > 0 {
+			return []int{bp}
+		}
+		return nil
+	}
+	if !usesGeyserCrossPlay(inst) {
+		return nil
+	}
+	bp := effectiveBedrockPort(inst)
+	wp := geyserWebrtcPort(inst)
+	var ports []int
+	if bp > 0 {
+		ports = append(ports, bp)
+	}
+	if wp > 0 && wp != bp {
+		ports = append(ports, wp)
+	}
+	return ports
 }
 
 func nextFreePort(start int, used map[int]bool) int {
@@ -285,6 +313,29 @@ func nextFreePort(start int, used map[int]bool) int {
 		}
 	}
 	return start
+}
+
+func nextFreeCrossPlayBedrockPort(start, javaPort int, used map[int]bool) int {
+	if start <= 0 {
+		start = 19132
+	}
+	for p := start; p <= 65534; p++ {
+		if used[p] {
+			continue
+		}
+		wp := geyserWebrtcPort(models.ServerInstance{
+			JavaPort:    javaPort,
+			BedrockPort: p,
+			CrossPlay: models.CrossPlayConfig{
+				Enabled:     true,
+				BedrockPort: p,
+			},
+		})
+		if !used[wp] {
+			return p
+		}
+	}
+	return nextFreePort(start, used)
 }
 
 func probeTCPPortFree(port int) error {
@@ -317,9 +368,13 @@ func probeUDPPortFree(port int) error {
 
 func (m *Manager) checkPortConflicts(inst models.ServerInstance) error {
 	wantJava := !isBedrockOnlyEngine(inst.Engine)
-	wantBedrock := isBedrockOnlyEngine(inst.Engine) || inst.CrossPlay.Enabled
 	jPort := inst.JavaPort
 	bPort := effectiveBedrockPort(inst)
+	myUDPPorts := instanceUDPPorts(inst)
+	webrtcPort := 0
+	if usesGeyserCrossPlay(inst) {
+		webrtcPort = geyserWebrtcPort(inst)
+	}
 
 	m.mu.Lock()
 	activeIDs := make([]string, 0, len(m.procs)+len(m.sleepProxies))
@@ -349,11 +404,24 @@ func (m *Manager) checkPortConflicts(inst models.ServerInstance) error {
 				fmt.Sprintf("Port conflict: TCP port %d is already in use by server '%s' (%s). Choose a different Java port in Server Settings.", jPort, other.Name, other.ID),
 			))
 		}
-		if wantBedrock && bPort > 0 && (isBedrockOnlyEngine(other.Engine) || other.CrossPlay.Enabled) && effectiveBedrockPort(other) == bPort {
-			return fmt.Errorf("%s", Tr(
-				fmt.Sprintf("Port çakışması: UDP %d portu zaten '%s' (%s) sunucusu tarafından kullanılıyor. Sunucu ayarlarından farklı bir Bedrock portu seçin.", bPort, other.Name, other.ID),
-				fmt.Sprintf("Port conflict: UDP port %d is already in use by server '%s' (%s). Choose a different Bedrock port in Server Settings.", bPort, other.Name, other.ID),
-			))
+		if len(myUDPPorts) > 0 {
+			otherUDPPorts := instanceUDPPorts(other)
+			for _, p := range myUDPPorts {
+				for _, op := range otherUDPPorts {
+					if p == op {
+						if p == webrtcPort && p != bPort {
+							return fmt.Errorf("%s", Tr(
+								fmt.Sprintf("Port çakışması: Geyser NetherNet UDP %d portu zaten '%s' (%s) sunucusu tarafından kullanılıyor. Sunucu ayarlarından farklı bir Bedrock portu seçin.", p, other.Name, other.ID),
+								fmt.Sprintf("Port conflict: Geyser NetherNet UDP port %d is already in use by server '%s' (%s). Choose a different Bedrock port in Server Settings.", p, other.Name, other.ID),
+							))
+						}
+						return fmt.Errorf("%s", Tr(
+							fmt.Sprintf("Port çakışması: UDP %d portu zaten '%s' (%s) sunucusu tarafından kullanılıyor. Sunucu ayarlarından farklı bir Bedrock portu seçin.", p, other.Name, other.ID),
+							fmt.Sprintf("Port conflict: UDP port %d is already in use by server '%s' (%s). Choose a different Bedrock port in Server Settings.", p, other.Name, other.ID),
+						))
+					}
+				}
+			}
 		}
 	}
 
@@ -379,24 +447,44 @@ func (m *Manager) checkPortConflicts(inst models.ServerInstance) error {
 			))
 		}
 	}
-	if wantBedrock && bPort > 0 {
-		if err := probeUDPPortFree(bPort); err != nil {
+	for _, p := range myUDPPorts {
+		if err := probeUDPPortFree(p); err != nil {
 			conflictName := ""
 			for _, other := range allInstances {
-				if other.ID != inst.ID && (isBedrockOnlyEngine(other.Engine) || other.CrossPlay.Enabled) && effectiveBedrockPort(other) == bPort {
-					conflictName = other.Name
+				if other.ID == inst.ID {
+					continue
+				}
+				for _, op := range instanceUDPPorts(other) {
+					if op == p {
+						conflictName = other.Name
+						break
+					}
+				}
+				if conflictName != "" {
 					break
 				}
 			}
 			if conflictName != "" {
+				if p == webrtcPort && p != bPort {
+					return fmt.Errorf("%s", Tr(
+						fmt.Sprintf("Geyser NetherNet UDP %d portu sistemde kullanımda (olasılıkla '%s' sunucusu): %v", p, conflictName, err),
+						fmt.Sprintf("Geyser NetherNet UDP port %d is already bound on this host (possibly '%s'): %v", p, conflictName, err),
+					))
+				}
 				return fmt.Errorf("%s", Tr(
-					fmt.Sprintf("UDP %d portu sistemde kullanımda (olasılıkla '%s' sunucusu): %v", bPort, conflictName, err),
-					fmt.Sprintf("UDP port %d is already bound on this host (possibly '%s'): %v", bPort, conflictName, err),
+					fmt.Sprintf("UDP %d portu sistemde kullanımda (olasılıkla '%s' sunucusu): %v", p, conflictName, err),
+					fmt.Sprintf("UDP port %d is already bound on this host (possibly '%s'): %v", p, conflictName, err),
+				))
+			}
+			if p == webrtcPort && p != bPort {
+				return fmt.Errorf("%s", Tr(
+					fmt.Sprintf("Geyser NetherNet UDP %d portu başka bir işlem tarafından kullanılıyor: %v", p, err),
+					fmt.Sprintf("Geyser NetherNet UDP port %d is already in use by another process: %v", p, err),
 				))
 			}
 			return fmt.Errorf("%s", Tr(
-				fmt.Sprintf("UDP %d portu başka bir işlem tarafından kullanılıyor: %v", bPort, err),
-				fmt.Sprintf("UDP port %d is already in use by another process: %v", bPort, err),
+				fmt.Sprintf("UDP %d portu başka bir işlem tarafından kullanılıyor: %v", p, err),
+				fmt.Sprintf("UDP port %d is already in use by another process: %v", p, err),
 			))
 		}
 	}
@@ -424,6 +512,12 @@ func (m *Manager) CreateServer(req models.ServerInstance) (models.ServerInstance
 		if ex.CrossPlay.BedrockPort > 0 {
 			usedBedrock[ex.CrossPlay.BedrockPort] = true
 		}
+		// Geyser 2.12+ with transport=both also binds BedrockPort+1 (NetherNet WebRTC UDP).
+		if usesGeyserCrossPlay(ex) {
+			if wp := geyserWebrtcPort(ex); wp > 0 {
+				usedBedrock[wp] = true
+			}
+		}
 	}
 	if req.JavaPort <= 0 {
 		req.JavaPort = 25565
@@ -439,7 +533,15 @@ func (m *Manager) CreateServer(req models.ServerInstance) (models.ServerInstance
 	if bPort <= 0 {
 		bPort = 19132
 	}
-	if usedBedrock[bPort] {
+	if usesGeyserCrossPlay(req) {
+		probe := req
+		probe.BedrockPort = bPort
+		probe.CrossPlay.BedrockPort = bPort
+		wp := geyserWebrtcPort(probe)
+		if usedBedrock[bPort] || usedBedrock[wp] {
+			bPort = nextFreeCrossPlayBedrockPort(bPort, req.JavaPort, usedBedrock)
+		}
+	} else if usedBedrock[bPort] {
 		bPort = nextFreePort(bPort, usedBedrock)
 	}
 	req.BedrockPort = bPort
@@ -658,11 +760,11 @@ func (m *Manager) startInternal(id string, fromWatchdog bool) error {
 	}
 	if os.Getenv("SEKAILAB_SKIP_AUTO_UPDATE") != "1" {
 		if inst.Engine == models.EnginePaper || inst.Engine == models.EnginePurpur || inst.Engine == models.EngineFabric || inst.Engine == models.EngineNeoForge {
-			updCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			updCtx, cancel := context.WithTimeout(context.Background(), preStartOverallTimeout)
 			if cnt, updErr := RefreshManagedPackages(updCtx, inst, false, func(msg string) {
 				m.appendConsole(id, "INFO", Tr("[Güncelleme] ", "[Update] ")+msg)
 			}); updErr != nil {
-				m.appendConsole(id, "WARN", fmt.Sprintf(Tr("[Güncelleme] Paket kontrolü atlandı (çevrimiçi değil): %v", "[Update] Package check skipped (offline): %v"), updErr))
+				m.appendConsole(id, "WARN", fmt.Sprintf(Tr("[Güncelleme] Ağ yavaş veya çevrimdışı (%v); mevcut yerel JAR dosyalarıyla başlatılıyor.", "[Update] Network slow or offline (%v); starting immediately with local JARs."), updErr))
 			} else if cnt > 0 {
 				m.appendConsole(id, "INFO", fmt.Sprintf(Tr("[Güncelleme] %d paket en güncel sürüme güncellendi.", "[Update] Updated %d package(s) to latest release."), cnt))
 			}

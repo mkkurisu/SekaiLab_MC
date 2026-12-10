@@ -153,3 +153,10 @@ func TestBYOVPSRelayAuthAndEndToEndForwarding(t *testing.T) {
 		t.Fatalf("BYO VPS Bedrock mismatch: got=%q want=vps-raknet:hello", string(udpBuf[:n]))
 	}
 }
+
+func TestBYOVPSQuicConfigKeepAliveAndIdleTimeout(t *testing.T) {
+	cfg := byovpsQuicConfig()
+	if cfg.KeepAlivePeriod != 5*time.Second || cfg.MaxIdleTimeout != 30*time.Second {
+		t.Fatalf("unexpected BYO VPS QUIC timings: keepalive=%v idle=%v", cfg.KeepAlivePeriod, cfg.MaxIdleTimeout)
+	}
+}

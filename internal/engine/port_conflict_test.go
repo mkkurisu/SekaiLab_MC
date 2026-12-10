@@ -48,7 +48,7 @@ func TestCreateServerAutoAllocatesFreePorts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateServer 3 failed: %v", err)
 	}
-	if s3.JavaPort != 25567 || s3.BedrockPort != 19134 || s3.CrossPlay.BedrockPort != 19134 {
+	if s3.JavaPort != 25567 || s3.BedrockPort != 19135 || s3.CrossPlay.BedrockPort != 19135 {
 		t.Fatalf("unexpected s3 ports: java=%d bedrock=%d cp=%d", s3.JavaPort, s3.BedrockPort, s3.CrossPlay.BedrockPort)
 	}
 
@@ -170,5 +170,154 @@ func TestStartAbortsOnPortConflict(t *testing.T) {
 	msg := err.Error()
 	if !strings.Contains(msg, fmt.Sprintf("%d", srvA.JavaPort)) || !strings.Contains(msg, srvA.Name) {
 		t.Fatalf("expected error naming port %d and server %q, got: %v", srvA.JavaPort, srvA.Name, err)
+	}
+}
+
+func TestCrossPlayNetherNetPortReservationAndConflicts(t *testing.T) {
+	t.Setenv("SEKAILAB_ARCHIVE_DIR", t.TempDir())
+	store, err := storage.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	mgr := NewManager(store)
+
+	// 1. Consecutive Cross-Play servers must reserve both BedrockPort (RakNet) and BedrockPort+1 (NetherNet).
+	cp1, err := mgr.CreateServer(models.ServerInstance{
+		Name:      "CrossPlay-1",
+		Engine:    models.EnginePaper,
+		CrossPlay: models.CrossPlayConfig{Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("CreateServer cp1 failed: %v", err)
+	}
+	if cp1.BedrockPort != 19132 || cp1.CrossPlay.BedrockPort != 19132 {
+		t.Fatalf("expected cp1 BedrockPort=19132, got %d/%d", cp1.BedrockPort, cp1.CrossPlay.BedrockPort)
+	}
+
+	cp2, err := mgr.CreateServer(models.ServerInstance{
+		Name:      "CrossPlay-2",
+		Engine:    models.EnginePurpur,
+		CrossPlay: models.CrossPlayConfig{Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("CreateServer cp2 failed: %v", err)
+	}
+	if cp2.BedrockPort != 19134 || cp2.CrossPlay.BedrockPort != 19134 {
+		t.Fatalf("expected cp2 BedrockPort=19134 (skipping cp1 NetherNet 19133), got %d/%d", cp2.BedrockPort, cp2.CrossPlay.BedrockPort)
+	}
+
+	cp3, err := mgr.CreateServer(models.ServerInstance{
+		Name:      "CrossPlay-3",
+		Engine:    models.EngineFabric,
+		CrossPlay: models.CrossPlayConfig{Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("CreateServer cp3 failed: %v", err)
+	}
+	if cp3.BedrockPort != 19136 || cp3.CrossPlay.BedrockPort != 19136 {
+		t.Fatalf("expected cp3 BedrockPort=19136 (skipping cp2 NetherNet 19135), got %d/%d", cp3.BedrockPort, cp3.CrossPlay.BedrockPort)
+	}
+
+	// 2. Cross-Play server requesting a port whose +1 is already occupied steps past the collision.
+	_, err = mgr.CreateServer(models.ServerInstance{
+		Name:        "Bedrock-Blocker",
+		Engine:      models.EnginePowerNukkitX,
+		BedrockPort: 19201,
+	})
+	if err != nil {
+		t.Fatalf("CreateServer Bedrock-Blocker failed: %v", err)
+	}
+	cpStepped, err := mgr.CreateServer(models.ServerInstance{
+		Name:      "CrossPlay-Stepped",
+		Engine:    models.EnginePaper,
+		CrossPlay: models.CrossPlayConfig{Enabled: true, BedrockPort: 19200},
+	})
+	if err != nil {
+		t.Fatalf("CreateServer cpStepped failed: %v", err)
+	}
+	if cpStepped.BedrockPort != 19202 || cpStepped.CrossPlay.BedrockPort != 19202 {
+		t.Fatalf("expected cpStepped bumped from 19200 (19201 busy) to 19202, got %d/%d", cpStepped.BedrockPort, cpStepped.CrossPlay.BedrockPort)
+	}
+
+	// 3. Running Cross-Play instance on 27100 reserves NetherNet 27101; starting a server on 27101 must abort.
+	cpRun, err := mgr.CreateServer(models.ServerInstance{
+		Name:         "CrossPlay-Running",
+		Engine:       models.EnginePaper,
+		JavaPort:     27110,
+		EULAAccepted: true,
+		CrossPlay:    models.CrossPlayConfig{Enabled: true, BedrockPort: 27100},
+	})
+	if err != nil {
+		t.Fatalf("CreateServer cpRun failed: %v", err)
+	}
+	pnxCollide, err := mgr.CreateServer(models.ServerInstance{
+		Name:        "PNX-Collider",
+		Engine:      models.EnginePowerNukkitX,
+		BedrockPort: 27102,
+	})
+	if err != nil {
+		t.Fatalf("CreateServer pnxCollide failed: %v", err)
+	}
+	pnxCollide.BedrockPort = 27101
+	if err := store.SaveInstance(pnxCollide); err != nil {
+		t.Fatalf("SaveInstance pnxCollide failed: %v", err)
+	}
+
+	mgr.mu.Lock()
+	mgr.procs[cpRun.ID] = &runningProc{}
+	mgr.mu.Unlock()
+	t.Cleanup(func() {
+		mgr.mu.Lock()
+		delete(mgr.procs, cpRun.ID)
+		mgr.mu.Unlock()
+	})
+
+	err = mgr.Start(pnxCollide.ID)
+	if err == nil || !strings.Contains(err.Error(), "27101") || !strings.Contains(err.Error(), cpRun.Name) {
+		t.Fatalf("expected Start to abort on NetherNet UDP 27101 collision with %q, got: %v", cpRun.Name, err)
+	}
+
+	// 4. Host UDP socket bound on BedrockPort+1 aborts Cross-Play Start().
+	var freeBase int
+	var heldWebrtcPC net.PacketConn
+	for attempt := 0; attempt < 20; attempt++ {
+		pc1, e1 := net.ListenPacket("udp4", "127.0.0.1:0")
+		if e1 != nil {
+			continue
+		}
+		p := pc1.LocalAddr().(*net.UDPAddr).Port
+		_ = pc1.Close()
+		if p >= 65534 {
+			continue
+		}
+		if probeUDPPortFree(p) != nil {
+			continue
+		}
+		pc2, e2 := net.ListenPacket("udp4", fmt.Sprintf("127.0.0.1:%d", p+1))
+		if e2 != nil {
+			continue
+		}
+		freeBase = p
+		heldWebrtcPC = pc2
+		break
+	}
+	if heldWebrtcPC == nil {
+		t.Fatal("failed to allocate free consecutive UDP port pair for test")
+	}
+	defer heldWebrtcPC.Close()
+
+	cpHostBusy, err := mgr.CreateServer(models.ServerInstance{
+		Name:         "CrossPlay-HostBusy",
+		Engine:       models.EnginePaper,
+		JavaPort:     27120,
+		EULAAccepted: true,
+		CrossPlay:    models.CrossPlayConfig{Enabled: true, BedrockPort: freeBase},
+	})
+	if err != nil {
+		t.Fatalf("CreateServer cpHostBusy failed: %v", err)
+	}
+	err = mgr.Start(cpHostBusy.ID)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d", freeBase+1)) {
+		t.Fatalf("expected Start to abort when host UDP %d (NetherNet) is bound, got: %v", freeBase+1, err)
 	}
 }
